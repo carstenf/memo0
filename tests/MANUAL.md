@@ -1,7 +1,20 @@
 # Manual checks (Carsten, iPhone)
 
 ## A12 - passkey (PRF) unlock
-Steps in `test_a12_passkey_prf_unlock` (tests/test_acceptance.py).
+Needs: the test instance behind Caddy TLS (passkeys need https; host step for Carsten), iPhone with iOS 18 or
+later, iCloud Keychain on. Steps (also in `test_a12_passkey_prf_unlock`):
+1. Safari: open the test instance URL. Enter the passphrase, tap "Unlock". The page shows "Unlocked.", then
+   "Continue" -> the unlocked page.
+2. Type the passphrase into the field next to "Register passkey", tap "Register passkey". iOS asks "Save a passkey
+   for <host>?" -> Continue -> Face ID. Then a second Face ID prompt (sign-in, needed for the PRF value).
+   Expected text below the buttons: "Passkey registered."
+3. Tap "Lock". The page shows "Locked."
+4. Reload the start page. It shows the passphrase form and the button "Unlock with passkey". Tap it (do NOT
+   enter the passphrase), choose the memo0 passkey, Face ID.
+5. Expected: the page reloads and shows the unlocked page (upload form, Lock). In the chat, `wiki_list` on the
+   test instance works.
+6. Failure texts: "this passkey gives no PRF output" (passkey provider without PRF, e.g. not iCloud Keychain),
+   "passkey not accepted" (wrong passkey). Report iOS version, step and text to the builder.
 
 ## End-to-end (PRD section 5)
 On the test instance behind Caddy TLS, iPhone Safari + Claude app:
