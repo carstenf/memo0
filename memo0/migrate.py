@@ -1,14 +1,16 @@
 """memo0-migrate <src> [--dry-run]: one-time copy of a memory1 copy into this instance; <src> is only read.
 
-<src> (memory1 layout): wiki/ (git repo), docs/docs.db or docs/index/docs.db + docs/originals/, facts.jsonl
-(one {"text": ..., "type": ..., "mentioned_at": ...} per line, exported from memory1's Hindsight bank).
-Pages and documents are copied as they are (incl. chunk vectors: same bge-m3 model); facts are stored verbatim
-(Hindsight "chunks" extraction, no LLM). Prints {"pages": n, "docs": n, "facts": n}.
+<src> (memory1 layout): wiki/ (git repo), docs/docs.db or docs/index/docs.db + docs/originals/, facts.zip
+(Hindsight transfer archive of memory1's bank). Pages and documents are copied as they are (incl. chunk vectors:
+same bge-m3 model); facts go in through Hindsight's /transfer/import (merge, no LLM; keeps types, dates, entities).
+Prints {"pages": n, "docs": n, "facts": n}.
 """
 import json
 import shutil
 import sqlite3
 import sys
+import time
+import zipfile
 from pathlib import Path
 
 import httpx
@@ -37,14 +39,15 @@ def copy_docs(m1, rows, originals: Path):
             shutil.copyfile(originals / f"{d['doc_id']}.pdf", docs.ORIG / f"{d['doc_id']}.pdf")
 
 
-def import_facts(facts: list[dict]):
-    with httpx.Client(timeout=600) as c:
-        c.patch(f"{BANK}/config", json={"updates": {"retain_strategies": {
-            "verbatim": {"retain_extraction_mode": "chunks"}}}}).raise_for_status()
-        for i in range(0, len(facts), 50):
-            items = [{"content": f["text"], "strategy": "verbatim", "context": "source=memory1",
-                      **({"timestamp": f["mentioned_at"]} if f.get("mentioned_at") else {})} for f in facts[i:i + 50]]
-            c.post(f"{BANK}/memories", json={"async": False, "items": items}).raise_for_status()
+def import_facts(archive: Path):
+    with httpx.Client(timeout=600) as c, archive.open("rb") as f:
+        r = c.post(f"{BANK}/transfer/import", params={"mode": "merge"}, files={"file": ("facts.zip", f)})
+        r.raise_for_status()
+        op = f"{BANK}/operations/{r.json()['operation_id']}"
+        while (st := c.get(op).json())["status"] in ("pending", "processing"):
+            time.sleep(1)
+        if st["status"] != "completed":
+            sys.exit(f"fact import {st['status']}: {st.get('error_message')}")
 
 
 def main():
@@ -59,12 +62,13 @@ def main():
     m1 = sqlite3.connect(f"file:{dbp}?immutable=1", uri=True)
     m1.row_factory = sqlite3.Row
     rows = m1.execute("SELECT * FROM documents").fetchall()
-    facts = [json.loads(line) for line in (src / "facts.jsonl").read_text().splitlines() if line.strip()]
+    with zipfile.ZipFile(src / "facts.zip") as z:
+        facts = json.loads(z.read("manifest.json"))["fact_count"]
     if not dry:
         _client.set("memo0-migrate")
         for rel in pages:
             write_page(WIKI / rel, (src / "wiki" / rel).read_bytes())
         commit("migrate wiki from memory1", *pages)
         copy_docs(m1, rows, src / "docs" / "originals")
-        import_facts(facts)
-    print(json.dumps({"pages": len(pages), "docs": len(rows), "facts": len(facts)}))
+        import_facts(src / "facts.zip")
+    print(json.dumps({"pages": len(pages), "docs": len(rows), "facts": facts}))

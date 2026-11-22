@@ -12,6 +12,7 @@ import sqlite3
 import subprocess
 import threading
 import time
+import zipfile
 import tomllib
 from pathlib import Path
 
@@ -354,7 +355,7 @@ def test_a15_two_instances(unlocked, inst2):
 # --- A16-A18: migration, restart, fresh host ----------------------------------------------------
 
 def fake_memory1(root: Path, tag: str) -> dict:
-    """A small copy in memory1's layout: wiki git repo, docs.db (memory1 schema) + originals, fact export."""
+    """A small copy in memory1's layout: wiki git repo, docs.db (memory1 schema) + originals, Hindsight transfer ZIP."""
     wiki, docs = root / "wiki", root / "docs"
     (wiki / tag).mkdir(parents=True)
     for i in range(3):
@@ -376,8 +377,15 @@ def fake_memory1(root: Path, tag: str) -> dict:
                    (doc_id, text, bytes(4096)))
     db.commit()
     db.close()
-    facts = [{"text": f"Migration fact {i} has code {tag}x{i}.", "type": "world"} for i in range(3)]
-    (root / "facts.jsonl").write_text("".join(json.dumps(f) + "\n" for f in facts))
+    facts = [f"Migration fact {i} has code {tag}x{i}." for i in range(3)]
+    text = " ".join(facts)
+    doc = {"id": f"m1-{tag}", "original_text": text, "chunks": [{"chunk_index": 0, "chunk_text": text}],
+           "facts": [{"text": t, "fact_type": "world", "chunk_index": 0, "mentioned_at": "2026-10-01T00:00:00Z"}
+                     for t in facts]}
+    with zipfile.ZipFile(root / "facts.zip", "w") as z:
+        z.writestr("manifest.json", json.dumps({"schema_version": 1, "source_bank_id": "memory1",
+                                                "archive_type": "bank", "document_count": 1, "fact_count": 3}))
+        z.writestr("documents/000000.json", json.dumps(doc))
     return {"pages": 3, "docs": 2, "facts": 3}
 
 
