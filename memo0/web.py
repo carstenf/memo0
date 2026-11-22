@@ -192,7 +192,7 @@ async def claude_login(request: Request):
         return page("<p>Not logged in or locked.</p>", 401)
     url = await anyio.to_thread.run_sync(keys.command, "start", "", 40, "cc_cmd", "cc_reply")
     if not url.startswith("https://"):
-        return page("<p>Claude Code login could not start.</p>", 500)
+        return page(f"<p>Claude Code login could not start ({html.escape(url)}).</p>", 500)
     return page(f"<p>1. Open <a href='{html.escape(url)}' target=_blank rel=noreferrer>the Claude login</a>, sign in "
                 "and copy the code.</p><p>2. Paste it here:</p>" + form("/claude-login/code", "code", "Save login"))
 
@@ -204,7 +204,8 @@ async def claude_code(request: Request):
     code = "".join((await request.form()).get("code", "").split())
     r = await anyio.to_thread.run_sync(keys.command, "code", code, 70, "cc_cmd", "cc_reply")
     return page("<p>Login saved; Hindsight restarts with it.</p><p><a href=/>Continue</a></p>" if r == "ok"
-                else "<p>Login failed; start again.</p><p><a href=/>Back</a></p>", 200 if r == "ok" else 400)
+                else f"<p>Login failed ({html.escape(r)}); start again.</p><p><a href=/>Back</a></p>",
+                200 if r == "ok" else 400)
 
 
 async def status(request: Request):
