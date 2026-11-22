@@ -18,7 +18,8 @@ Contract the implementation must meet (all tests rely on it):
   (base64 fields), ct = AES-GCM(scrypt(passphrase), vault password).
 - Migration: `docker compose run --rm -v <src>:/src:ro mcp memo0-migrate /src [--dry-run]`
   prints {"pages": n, "docs": n, "facts": n}.
-Environment: MEMO0_TESTDATA (test vault root), optional MEMO0_TEST_LLM_KEY_FILE (Hindsight LLM key).
+Environment: MEMO0_TESTDATA (test vault root), optional MEMO0_TEST_LLM_KEY_FILE (Hindsight LLM key,
+posted to /setup as llm_key; the key is stored only inside the vault).
 """
 import base64
 import json
@@ -67,9 +68,13 @@ def instance_config(name: str, base_port: int, root: Path) -> dict:
         "public_url": f"http://127.0.0.1:{base_port}", "web_user": "tester",
         "doc_types": ["policy", "contract", "notice", "other"],
     }
-    if os.environ.get("MEMO0_TEST_LLM_KEY_FILE"):
-        cfg["hindsight_llm_key_file"] = os.environ["MEMO0_TEST_LLM_KEY_FILE"]
     return cfg
+
+
+def llm_key() -> str:
+    """Hindsight LLM key for the test setup page (read from MEMO0_TEST_LLM_KEY_FILE; never printed)."""
+    f = os.environ.get("MEMO0_TEST_LLM_KEY_FILE")
+    return Path(f).read_text().strip() if f else ""
 
 
 def write_toml(path: Path, cfg: dict):
@@ -125,7 +130,7 @@ class Stack:
         return self.web.get("/status").json()
 
     def setup(self):
-        r = self.login(self.web.post("/setup", data={"new_passphrase": self.passphrase}))
+        r = self.login(self.web.post("/setup", data={"new_passphrase": self.passphrase, "llm_key": llm_key()}))
         assert r.status_code == 200, r.text
         self.wait_ready()
 

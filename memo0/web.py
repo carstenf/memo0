@@ -21,7 +21,7 @@ from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
 from . import docs, keys
-from .config import CFG, HINDSIGHT_URL, KEYS, PLAIN, TOKENS, WIKI
+from .config import CFG, HINDSIGHT_URL, KEYS, LLM_KEY, PLAIN, TOKENS, WIKI
 from .mcp import LAST_ACTIVITY, auth_wrapper, mcp, safe_path, vault_unlocked
 
 COOKIE = "memo0_session"
@@ -40,9 +40,22 @@ def page(body: str, status: int = 200) -> HTMLResponse:
                         headers={"content-security-policy": CSP, "cache-control": "no-store"})
 
 
-def form(action: str, field: str, label: str) -> str:
+def form(action: str, field: str, label: str, extra: str = "") -> str:
     return (f'<form method="post" action="{action}"><input type="password" name="{field}" '
-            f'placeholder="{label}" required><button>{label}</button></form>')
+            f'placeholder="{label}" required>{extra}<button>{label}</button></form>')
+
+
+KEY_FIELD = '<input type="password" name="llm_key" placeholder="OpenAI API key (facts)">'
+
+
+def save_llm_key(key: str):
+    """Stored only inside the vault; Hindsight reads it from there while unlocked (restarts on change)."""
+    if not vault_unlocked():
+        raise RuntimeError("vault not mounted")
+    tmp = LLM_KEY.with_suffix(".tmp")
+    tmp.touch(mode=0o600)
+    tmp.write_text(key.strip())
+    tmp.replace(LLM_KEY)
 
 
 def authed(request: Request) -> bool:
@@ -84,7 +97,8 @@ async def vault_cmd(cmd: str, pw: str = "") -> str:
 
 async def home(request: Request):
     if not KEYS.exists():
-        return page("<p>First run: choose the passphrase.</p>" + form("/setup", "new_passphrase", "Set passphrase"))
+        return page("<p>First run: choose the passphrase.</p>"
+                    + form("/setup", "new_passphrase", "Set passphrase", KEY_FIELD))
     if vault_unlocked() and authed(request):
         return page("<p>Unlocked.</p><p><a href=/wiki/>Wiki</a></p>"
                     "<form method=post action=/upload enctype=multipart/form-data><input type=file name=file "
@@ -92,7 +106,8 @@ async def home(request: Request):
                     f"<input name=type placeholder='{'|'.join(CFG['doc_types'])}' required>"
                     "<input type=date name=valid_from><input type=date name=valid_to>"
                     "<input name=replaces placeholder='replaces doc_id'><input name=note placeholder=Note>"
-                    "<button>Upload PDF</button></form><form method=post action=/lock><button>Lock</button></form>")
+                    "<button>Upload PDF</button></form>" + form("/llm-key", "llm_key", "Save OpenAI key")
+                    + "<form method=post action=/lock><button>Lock</button></form>")
     return page(("<p>Unlocked - log in.</p>" if vault_unlocked() else "<p>Locked.</p>")
                 + form("/unlock", "passphrase", "Unlock"))
 
@@ -100,12 +115,12 @@ async def home(request: Request):
 async def setup(request: Request):
     if KEYS.exists():
         return page("<p>Already set up.</p>", 409)
-    phrase = (await request.form()).get("new_passphrase", "")
-    if len(phrase) < 12:
-        return page("<p>Passphrase too short (min 12 characters).</p>", 400)
-    pw = await anyio.to_thread.run_sync(keys.create, phrase)
+    f = await request.form()
+    pw = await anyio.to_thread.run_sync(keys.create, f.get("new_passphrase", ""))
     if await vault_cmd("init", pw) != "unlocked":
         return page("<p>Vault setup failed.</p>", 500)
+    if f.get("llm_key"):
+        await anyio.to_thread.run_sync(save_llm_key, f["llm_key"])
     return with_session(page("<p>Unlocked.</p><p><a href=/>Continue</a></p>"))
 
 
@@ -124,6 +139,15 @@ async def lock(request: Request):
         return page("<p>Not logged in.</p>", 401)
     await vault_cmd("lock")
     return page("<p>Locked.</p>")
+
+
+async def llm_key(request: Request):
+    if not authed(request):
+        return page("<p>Not logged in.</p>", 401)
+    if not vault_unlocked():
+        return page("<p>Locked.</p>", 503)
+    await anyio.to_thread.run_sync(save_llm_key, (await request.form()).get("llm_key", ""))
+    return page("<p>Key saved; Hindsight restarts with it.</p><p><a href=/>Continue</a></p>")
 
 
 async def status(request: Request):
@@ -192,7 +216,7 @@ def track(app):
 web = Starlette(routes=[
     Route("/", home), Route("/setup", setup, methods=["POST"]), Route("/unlock", unlock, methods=["POST"]),
     Route("/lock", lock, methods=["POST"]), Route("/status", status), Route("/wiki/{path:path}", wiki),
-    Route("/upload", upload, methods=["POST"])])
+    Route("/upload", upload, methods=["POST"]), Route("/llm-key", llm_key, methods=["POST"])])
 
 
 async def idle_lock():

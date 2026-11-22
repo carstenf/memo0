@@ -21,10 +21,10 @@ import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
-from conftest import (REPO, START, Stack, b64d, instance_config, scanned_page_pdf, vault_root,
+from conftest import (REPO, START, Stack, b64d, instance_config, llm_key, scanned_page_pdf, vault_root,
                       text_pdf, uid, write_toml)
 
-MARKERS: list[str] = []  # titles, queries and secrets that must never reach a log or disk in plaintext
+MARKERS: list[str] = [k for k in [llm_key()] if k]  # titles, queries, secrets: never in a log or on disk in plaintext
 
 
 def mark(s: str) -> str:

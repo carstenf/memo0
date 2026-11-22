@@ -11,6 +11,7 @@ CTL = Path("/ctl")                         # vault controller FIFO + state, shar
 INBOX = Path("/inbox")
 WIKI = PLAIN / "wiki"
 TOKENS = PLAIN / "config" / "tokens.json"
+LLM_KEY = PLAIN / "config" / "llm_key"           # OpenAI key for Hindsight, only inside the vault
 DOC_TYPES = tuple(CFG.get("doc_types", ["policy", "contract", "agreement", "notice", "invoice", "certificate",
                                          "other"]))
 HINDSIGHT_URL = "http://hindsight:8888"

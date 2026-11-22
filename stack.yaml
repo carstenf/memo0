@@ -40,8 +40,7 @@ services:
       HINDSIGHT_API_SKIP_LLM_VERIFICATION: "true"  # start (and restart) without waiting on the LLM API
       HINDSIGHT_ENABLE_CP: "false"
       HF_HUB_OFFLINE: "1"
-    secrets: [llm_key]
-    volumes: ["ctl:/ctl"]
+    volumes: [*data, "ctl:/ctl"]
 
   mcp:
     build: .
@@ -54,9 +53,6 @@ services:
       - ctl:/ctl
       - {type: bind, source: "${MEMO0_CONFIG:-./memo0.toml}", target: /etc/memo0.toml, read_only: true}
       - {type: bind, source: "${inbox_dir}", target: /inbox, bind: {create_host_path: true}}
-
-secrets:
-  llm_key: {file: "${hindsight_llm_key_file:-/dev/null}"}
 
 volumes:
   ctl: {}
