@@ -41,8 +41,8 @@ def page(body: str, status: int = 200) -> HTMLResponse:
 
 
 def form(action: str, field: str, label: str) -> str:
-    return (f"<form method=post action={action}><input type=password name={field} autocomplete=current-password "
-            f"placeholder='{label}' required><button>{label}</button></form>")
+    return (f'<form method="post" action="{action}"><input type="password" name="{field}" '
+            f'placeholder="{label}" required><button>{label}</button></form>')
 
 
 def authed(request: Request) -> bool:
