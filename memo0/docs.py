@@ -1,16 +1,22 @@
-"""Documents: SQLite index in the vault (documents, pages + FTS5), originals as PDF, OCR for pages without text."""
+"""Documents: SQLite index in the vault (documents, pages, chunks + FTS5 + BGE-M3 vectors), originals as PDF,
+OCR for pages without text. Search is hybrid (vectors + BM25, fused with RRF) as in memory1.
+"""
 import hashlib
 import re
 import sqlite3
 from contextlib import contextmanager
 
+import httpx
+import numpy as np
 import pymupdf
 
-from .config import DOC_TYPES, PLAIN
+from .config import DOC_TYPES, INBOX, PLAIN
 
 DOCS = PLAIN / "docs"
 ORIG = DOCS / "originals"
 DB = DOCS / "docs.db"
+EMBED_URL = "http://embed:8000/embed"
+DIM = 1024
 MAX_PDF_BYTES = 25 * 1024 * 1024
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -21,14 +27,17 @@ CREATE TABLE IF NOT EXISTS documents (
   replaced_by TEXT, note TEXT, filename TEXT, sha256 TEXT UNIQUE NOT NULL,
   pages INTEGER NOT NULL, source TEXT, added_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS pages (
+  doc_id TEXT NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,
+  page INTEGER NOT NULL, text TEXT NOT NULL, ocr INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (doc_id, page));
+CREATE TABLE IF NOT EXISTS chunks (
   id INTEGER PRIMARY KEY, doc_id TEXT NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,
-  page INTEGER NOT NULL, text TEXT NOT NULL, ocr INTEGER NOT NULL DEFAULT 0, UNIQUE (doc_id, page));
-CREATE VIRTUAL TABLE IF NOT EXISTS pages_fts USING fts5(text, content='pages', content_rowid='id',
+  page INTEGER NOT NULL, chunk_no INTEGER NOT NULL, text TEXT NOT NULL, emb BLOB NOT NULL);
+CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(text, content='chunks', content_rowid='id',
   tokenize='unicode61 remove_diacritics 2');
-CREATE TRIGGER IF NOT EXISTS pages_ai AFTER INSERT ON pages BEGIN
-  INSERT INTO pages_fts(rowid, text) VALUES (new.id, new.text); END;
-CREATE TRIGGER IF NOT EXISTS pages_ad AFTER DELETE ON pages BEGIN
-  INSERT INTO pages_fts(pages_fts, rowid, text) VALUES ('delete', old.id, old.text); END;
+CREATE TRIGGER IF NOT EXISTS chunks_ai AFTER INSERT ON chunks BEGIN
+  INSERT INTO chunks_fts(rowid, text) VALUES (new.id, new.text); END;
+CREATE TRIGGER IF NOT EXISTS chunks_ad AFTER DELETE ON chunks BEGIN
+  INSERT INTO chunks_fts(chunks_fts, rowid, text) VALUES ('delete', old.id, old.text); END;
 """
 
 
@@ -64,15 +73,43 @@ def page_texts(doc) -> list[tuple[str, bool]]:
     return out
 
 
-def ingest_pdf(data: bytes, title: str, doc_type: str, valid_from=None, valid_to=None, replaces=None,
-               note=None, filename=None, source="web") -> dict:
-    title = (title or "").strip()
+def chunk_page(text: str, size: int = 1200, overlap: int = 200) -> list[str]:
+    paras = [p.strip() for p in re.split(r"\n\s*\n", re.sub(r"[ \t]+", " ", text)) if p.strip()]
+    chunks, cur = [], ""
+    for p in paras:
+        while len(p) > size:  # very long paragraph: hard split
+            chunks += [cur] if cur else []
+            chunks.append(p[:size])
+            cur, p = "", p[size - overlap:]
+        if cur and len(cur) + len(p) + 2 > size:
+            chunks.append(cur)
+            cur = cur[-overlap:]
+        cur = f"{cur}\n\n{p}" if cur else p
+    return chunks + ([cur] if cur else [])
+
+
+def embed(texts: list[str]) -> np.ndarray:
+    out = []
+    for i in range(0, len(texts), 32):
+        r = httpx.post(EMBED_URL, json={"texts": texts[i:i + 32]}, timeout=600)
+        r.raise_for_status()
+        out.extend(r.json()["vectors"])
+    return np.asarray(out, dtype=np.float32).reshape(-1, DIM)
+
+
+def check_meta(title, doc_type, valid_from, valid_to):
     if not title or len(title) > 200:
         raise IngestError("title required (max 200 chars)")
     if doc_type not in DOC_TYPES:
         raise IngestError(f"type must be one of {', '.join(DOC_TYPES)}")
     if any(d and not _DATE.match(d) for d in (valid_from, valid_to)):
         raise IngestError("dates must be YYYY-MM-DD")
+
+
+def ingest_pdf(data: bytes, title: str, doc_type: str, valid_from=None, valid_to=None, replaces=None,
+               note=None, filename=None, source="web") -> dict:
+    title = (title or "").strip()
+    check_meta(title, doc_type, valid_from, valid_to)
     if len(data) > MAX_PDF_BYTES or not data.startswith(b"%PDF"):
         raise IngestError("not a PDF or larger than 25 MB")
     sha = hashlib.sha256(data).hexdigest()
@@ -82,11 +119,14 @@ def ingest_pdf(data: bytes, title: str, doc_type: str, valid_from=None, valid_to
             raise IngestError(f"already stored as {doc_id}")
         if replaces and not conn.execute("SELECT 1 FROM documents WHERE doc_id=?", (replaces,)).fetchone():
             raise IngestError(f"replaces: unknown doc_id {replaces}")
-        try:
-            pages = page_texts(pymupdf.open(stream=data, filetype="pdf"))
-        except RuntimeError:
-            raise IngestError("PDF could not be read") from None
-        path = ORIG / f"{doc_id}.pdf"
+    try:
+        pages = page_texts(pymupdf.open(stream=data, filetype="pdf"))
+    except RuntimeError:
+        raise IngestError("PDF could not be read") from None
+    chunks = [(i + 1, n, c) for i, (t, _) in enumerate(pages) for n, c in enumerate(chunk_page(t))]
+    vecs = embed([c for _, _, c in chunks])
+    path = ORIG / f"{doc_id}.pdf"
+    with db() as conn:
         path.write_bytes(data)
         try:
             conn.execute("INSERT INTO documents(doc_id,title,type,valid_from,valid_to,note,filename,sha256,pages,"
@@ -94,32 +134,69 @@ def ingest_pdf(data: bytes, title: str, doc_type: str, valid_from=None, valid_to
                          valid_to or None, note or None, filename, sha, len(pages), source))
             conn.executemany("INSERT INTO pages(doc_id,page,text,ocr) VALUES (?,?,?,?)",
                              [(doc_id, i + 1, t, ocr) for i, (t, ocr) in enumerate(pages)])
+            conn.executemany("INSERT INTO chunks(doc_id,page,chunk_no,text,emb) VALUES (?,?,?,?,?)",
+                             [(doc_id, pg, n, c, vecs[j].tobytes()) for j, (pg, n, c) in enumerate(chunks)])
             if replaces:
                 conn.execute("UPDATE documents SET status='replaced', replaced_by=? WHERE doc_id=?", (doc_id, replaces))
         except Exception:
             path.unlink(missing_ok=True)
             raise
     return {"ok": True, "doc_id": doc_id, "title": title, "type": doc_type, "pages": len(pages),
-            "replaced": replaces or None, "ocr_pages": [i + 1 for i, (_, ocr) in enumerate(pages) if ocr],
+            "chunks": len(chunks), "replaced": replaces or None,
+            "ocr_pages": [i + 1 for i, (_, ocr) in enumerate(pages) if ocr],
             "pages_without_text": [i + 1 for i, (t, _) in enumerate(pages) if not t.strip()]}
 
 
+def ingest_inbox(filename: str, title, doc_type, valid_from=None, valid_to=None, replaces=None, note=None) -> dict:
+    """Ingest a PDF from the exchange folder into the vault; the source file is deleted after success."""
+    src = INBOX / filename
+    if "/" in filename or filename.startswith(".") or not src.is_file():
+        raise IngestError(f"no file {filename!r} in the exchange folder")
+    res = ingest_pdf(src.read_bytes(), title, doc_type, valid_from, valid_to, replaces, note, filename, "inbox")
+    src.unlink()
+    return {**res, "inbox": f"{filename} was deleted from the exchange folder; the plaintext now lies only in the vault"}
+
+
+class VectorCache:
+    """Chunk embeddings in RAM, reloaded when the chunk table changes."""
+    key, ids, mat = None, np.zeros(0, dtype=np.int64), np.zeros((0, DIM), dtype=np.float32)
+
+    @classmethod
+    def get(cls, conn):
+        key = tuple(conn.execute("SELECT count(*), coalesce(max(id),0) FROM chunks").fetchone())
+        if key != cls.key:
+            rows = conn.execute("SELECT id, emb FROM chunks ORDER BY id").fetchall()
+            cls.ids = np.array([r["id"] for r in rows], dtype=np.int64)
+            cls.mat = (np.vstack([np.frombuffer(r["emb"], dtype=np.float32) for r in rows])
+                       if rows else np.zeros((0, DIM), dtype=np.float32))
+            cls.key = key
+        return cls.ids, cls.mat
+
+
 def search(query: str, k: int = 5, include_replaced: bool = False, doc_type: str | None = None) -> list[dict]:
+    k, ranks = max(1, min(int(k), 20)), {}
     words = re.findall(r"\w+", query)[:20]
-    if not words:
-        return []
-    sql = ("SELECT p.doc_id, p.page, d.title, d.type, d.status, d.replaced_by, d.valid_from, d.valid_to, "
-           "snippet(pages_fts, 0, '', '', ' ... ', 60) AS text FROM pages_fts JOIN pages p ON p.id = pages_fts.rowid "
-           "JOIN documents d USING(doc_id) WHERE pages_fts MATCH ?")
-    args = [" OR ".join(f'"{w}"' for w in words)]
-    if not include_replaced:
-        sql += " AND d.status = 'active'"
-    if doc_type:
-        sql += " AND d.type = ?"
-        args.append(doc_type)
     with db() as conn:
-        rows = conn.execute(sql + " ORDER BY bm25(pages_fts) LIMIT ?", (*args, max(1, min(int(k), 20)))).fetchall()
-    return [dict(r) for r in rows]
+        ids, mat = VectorCache.get(conn)
+        if len(ids):
+            sims = mat @ embed([query])[0]
+            for r, idx in enumerate(np.argsort(-sims)[:50]):
+                ranks[int(ids[idx])] = 1 / (60 + r)
+        if words:
+            for r, row in enumerate(conn.execute(
+                    "SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ? ORDER BY bm25(chunks_fts) LIMIT 50",
+                    (" OR ".join(f'"{w}"' for w in words),))):
+                ranks[row[0]] = ranks.get(row[0], 0) + 1 / (60 + r)
+        out = []
+        for cid in sorted(ranks, key=ranks.get, reverse=True):
+            row = conn.execute(
+                "SELECT c.doc_id, c.page, d.title, d.type, d.status, d.replaced_by, d.valid_from, d.valid_to, c.text "
+                "FROM chunks c JOIN documents d USING(doc_id) WHERE c.id=?", (cid,)).fetchone()
+            if row and (include_replaced or row["status"] == "active") and (not doc_type or row["type"] == doc_type):
+                out.append({**dict(row), "score": round(ranks[cid], 4), "text": row["text"][:700]})
+                if len(out) >= k:
+                    break
+    return out
 
 
 def list_docs(doc_type=None, status=None, title_contains=None) -> list[dict]:
@@ -135,6 +212,13 @@ def list_docs(doc_type=None, status=None, title_contains=None) -> list[dict]:
         args.append(f"%{title_contains.lower()}%")
     with db() as conn:
         return [dict(r) for r in conn.execute(sql + " ORDER BY type, title, valid_from", args)]
+
+
+def get_doc(conn, doc_id: str):
+    d = conn.execute("SELECT * FROM documents WHERE doc_id=?", (doc_id,)).fetchone()
+    if not d:
+        raise ValueError("unknown doc_id")
+    return d
 
 
 def parse_pages(spec: str, n: int) -> list[int]:
@@ -155,11 +239,51 @@ def parse_pages(spec: str, n: int) -> list[int]:
 
 def read_pages(doc_id: str, spec: str) -> dict:
     with db() as conn:
-        d = conn.execute("SELECT * FROM documents WHERE doc_id=?", (doc_id,)).fetchone()
-        if not d:
-            raise ValueError("unknown doc_id")
+        d = get_doc(conn, doc_id)
         pages = parse_pages(spec, d["pages"])
         rows = conn.execute(f"SELECT page, text FROM pages WHERE doc_id=? AND page IN ({','.join('?' * len(pages))}) "
                             "ORDER BY page", (doc_id, *pages)).fetchall()
     return {"doc_id": doc_id, "title": d["title"], "status": d["status"], "replaced_by": d["replaced_by"],
             "pages_total": d["pages"], "pages": [{"page": r["page"], "text": r["text"]} for r in rows]}
+
+
+def page_image(doc_id: str, page: int) -> bytes:
+    """PNG of one page of the original (150 dpi)."""
+    with db() as conn:
+        n = get_doc(conn, doc_id)["pages"]
+    if not 1 <= int(page) <= n:
+        raise ValueError(f"page must be 1-{n}")
+    return pymupdf.open(ORIG / f"{doc_id}.pdf")[int(page) - 1].get_pixmap(dpi=150).tobytes("png")
+
+
+def set_meta(doc_id: str, replaces=None, **meta) -> dict:
+    """Change the given metadata fields (None = unchanged); replaces=<old doc_id> marks the old one replaced."""
+    meta = {k: v for k, v in meta.items() if v is not None}
+    with db() as conn:
+        new = {**dict(get_doc(conn, doc_id)), **meta}
+        check_meta(new["title"], new["type"], new["valid_from"], new["valid_to"])
+        if replaces:
+            get_doc(conn, replaces)
+            if replaces == doc_id:
+                raise IngestError("a document cannot replace itself")
+            conn.execute("UPDATE documents SET status='replaced', replaced_by=? WHERE doc_id=?", (doc_id, replaces))
+        if meta:
+            conn.execute(f"UPDATE documents SET {', '.join(f'{k}=?' for k in meta)} WHERE doc_id=?",
+                         (*meta.values(), doc_id))
+        return dict(get_doc(conn, doc_id))
+
+
+def remove(doc_id: str) -> dict:
+    """Delete index rows and original; a document it replaced becomes active again."""
+    with db() as conn:
+        d = get_doc(conn, doc_id)
+        back = [r[0] for r in conn.execute("SELECT doc_id FROM documents WHERE replaced_by=?", (doc_id,))]
+        conn.execute("UPDATE documents SET status='active', replaced_by=NULL WHERE replaced_by=?", (doc_id,))
+        conn.execute("DELETE FROM documents WHERE doc_id=?", (doc_id,))
+    (ORIG / f"{doc_id}.pdf").unlink(missing_ok=True)
+    conn = sqlite3.connect(DB)
+    conn.execute("INSERT INTO chunks_fts(chunks_fts) VALUES ('rebuild')")
+    conn.commit()
+    conn.execute("VACUUM")  # no text of the removed document stays in free pages of docs.db
+    conn.close()
+    return {"doc_id": doc_id, "title": d["title"], "active_again": back}

@@ -64,17 +64,21 @@ def instance_config(name: str, base_port: int, root: Path) -> dict:
     cfg = {
         "name": name, "data_dir": root / name / "vault", "inbox_dir": austausch() / f"memo0-{name}",
         "bind": "127.0.0.1", "web_port": base_port, "mcp_port": base_port + 1,
-        "hindsight_port": base_port + 2, "hindsight_bank": name, "idle_minutes": 2,
-        "public_url": f"http://127.0.0.1:{base_port}", "web_user": "tester",
+        "hindsight_bank": name, "llm_provider": "openai", "llm_model": "gpt-4o-mini", "idle_minutes": 2, "public_url": f"http://127.0.0.1:{base_port}",
         "doc_types": ["policy", "contract", "notice", "other"],
     }
     return cfg
 
 
 def llm_key() -> str:
-    """Hindsight LLM key for the test setup page (read from MEMO0_TEST_LLM_KEY_FILE; never printed)."""
+    """Hindsight LLM key for the test setup page (read from MEMO0_TEST_LLM_KEY_FILE; never printed).
+
+    The file is either the raw key or env style: the value of the first non-comment OPENAI_API_KEY= line.
+    """
     f = os.environ.get("MEMO0_TEST_LLM_KEY_FILE")
-    return Path(f).read_text().strip() if f else ""
+    lines = [ln.strip() for ln in Path(f).read_text().splitlines() if ln.strip() and not ln.strip().startswith("#")] if f else []
+    env = [ln.split("=", 1)[1].strip().strip("'\"") for ln in lines if ln.startswith("OPENAI_API_KEY=")]
+    return (env or lines or [""])[0]
 
 
 def write_toml(path: Path, cfg: dict):

@@ -1,12 +1,14 @@
-"""memo0 service: web on :8080 (setup/unlock/lock/status, read-only wiki view as markdown source, PDF upload)
+"""memo0 service: web on :8080 (setup/unlock/lock/status, passkey, read-only wiki view, PDF upload)
 and MCP on :8081.
 
 The web view uses a session cookie set by setup/unlock (no Basic auth). Idle lock: no MCP or web request
 (except /status) for idle_minutes -> lock.
 """
 import asyncio
+import base64
 import html
 import json
+from pathlib import Path
 import secrets
 import subprocess
 import tempfile
@@ -15,19 +17,24 @@ import time
 import anyio
 import httpx
 import uvicorn
+from markdown_it import MarkdownIt
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from . import docs, keys
+from . import docs, keys, todos  # noqa: F401 (todos registers the todo tools)
 from .config import CFG, HINDSIGHT_URL, KEYS, LLM_KEY, PLAIN, TOKENS, WIKI
 from .mcp import LAST_ACTIVITY, auth_wrapper, mcp, safe_path, vault_unlocked
 
 COOKIE = "memo0_session"
 SESSIONS: set[str] = set()
 VAULT_LOCK = asyncio.Lock()
-CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+CSP = ("default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'self'; "
+       "base-uri 'none'; frame-ancestors 'none'")
+MD = MarkdownIt("commonmark", {"html": False}).enable("table")
+UNLOCK_JS = (Path(__file__).parent / "unlock.js").read_bytes()
+PASSKEY_MSG = "<p id=pkmsg></p><script src=/unlock.js></script>"
 CSS = ("body{font:17px/1.5 -apple-system,sans-serif;max-width:760px;margin:0 auto;padding:12px 16px;"
        "background:#fbfaf7;color:#1d1d1b}@media(prefers-color-scheme:dark){body{background:#161615;color:#e9e7e2}}"
        "input,button{font:inherit;padding:8px;margin:4px 0}a{color:#2f5d50}pre{white-space:pre-wrap}")
@@ -45,7 +52,10 @@ def form(action: str, field: str, label: str, extra: str = "") -> str:
             f'placeholder="{label}" required>{extra}<button>{label}</button></form>')
 
 
-KEY_FIELD = '<input type="password" name="llm_key" placeholder="OpenAI API key (facts)">'
+CLAUDE = CFG["llm_provider"] == "claude-code"  # fact extraction via a Claude Code login instead of an OpenAI key
+KEY_FIELD = "" if CLAUDE else '<input type="password" name="llm_key" placeholder="OpenAI API key (facts)">'
+CRED_FORM = ("<form method=post action=/claude-login><button>Claude Code login (facts)</button></form>" if CLAUDE
+             else form("/llm-key", "llm_key", "Save OpenAI key"))
 
 
 def save_llm_key(key: str):
@@ -106,10 +116,12 @@ async def home(request: Request):
                     f"<input name=type placeholder='{'|'.join(CFG['doc_types'])}' required>"
                     "<input type=date name=valid_from><input type=date name=valid_to>"
                     "<input name=replaces placeholder='replaces doc_id'><input name=note placeholder=Note>"
-                    "<button>Upload PDF</button></form>" + form("/llm-key", "llm_key", "Save OpenAI key")
-                    + "<form method=post action=/lock><button>Lock</button></form>")
+                    "<button>Upload PDF</button></form>" + CRED_FORM
+                    + "<p><input type=password id=pkpass placeholder=Passphrase><button id=pkreg>Register passkey"
+                    "</button></p><form method=post action=/lock><button>Lock</button></form>" + PASSKEY_MSG)
     return page(("<p>Unlocked - log in.</p>" if vault_unlocked() else "<p>Locked.</p>")
-                + form("/unlock", "passphrase", "Unlock"))
+                + form("/unlock", "passphrase", "Unlock")
+                + ("<p><button id=pkunlock>Unlock with passkey</button></p>" if keys.passkeys() else "") + PASSKEY_MSG)
 
 
 async def setup(request: Request):
@@ -134,6 +146,30 @@ async def unlock(request: Request):
     return with_session(page("<p>Unlocked.</p><p><a href=/>Continue</a></p>"))
 
 
+async def passkey_info(request: Request):
+    return JSONResponse({"salt": await anyio.to_thread.run_sync(keys.prf_salt), "creds": keys.passkeys()})
+
+
+async def passkey_register(request: Request):
+    """After unlock: wrap the vault password (unwrapped with the passphrase again) under the passkey's PRF key."""
+    if not authed(request):
+        return JSONResponse({"error": "not logged in"}, 401)
+    b = await request.json()
+    ok = await anyio.to_thread.run_sync(keys.add_passkey, b.get("passphrase", ""), b.get("cred", ""),
+                                        base64.b64decode(b.get("prf", "")))
+    return JSONResponse({"ok": True} if ok else {"error": "wrong passphrase"}, 200 if ok else 403)
+
+
+async def passkey_unlock(request: Request):
+    b = await request.json()
+    pw = await anyio.to_thread.run_sync(keys.unwrap_passkey, b.get("cred", ""), base64.b64decode(b.get("prf", "")))
+    if pw is None:
+        return JSONResponse({"error": "passkey not accepted"}, 403)
+    if not vault_unlocked() and await vault_cmd("unlock", pw) != "unlocked":
+        return JSONResponse({"error": "unlock failed"}, 500)
+    return with_session(JSONResponse({"ok": True}))
+
+
 async def lock(request: Request):
     if not authed(request):
         return page("<p>Not logged in.</p>", 401)
@@ -148,6 +184,27 @@ async def llm_key(request: Request):
         return page("<p>Locked.</p>", 503)
     await anyio.to_thread.run_sync(save_llm_key, (await request.form()).get("llm_key", ""))
     return page("<p>Key saved; Hindsight restarts with it.</p><p><a href=/>Continue</a></p>")
+
+
+async def claude_login(request: Request):
+    """Step 1: start `claude setup-token` in the hindsight container and show its login URL."""
+    if not authed(request) or not vault_unlocked():
+        return page("<p>Not logged in or locked.</p>", 401)
+    url = await anyio.to_thread.run_sync(keys.command, "start", "", 40, "cc_cmd", "cc_reply")
+    if not url.startswith("https://"):
+        return page("<p>Claude Code login could not start.</p>", 500)
+    return page(f"<p>1. Open <a href='{html.escape(url)}' target=_blank rel=noreferrer>the Claude login</a>, sign in "
+                "and copy the code.</p><p>2. Paste it here:</p>" + form("/claude-login/code", "code", "Save login"))
+
+
+async def claude_code(request: Request):
+    """Step 2: paste the code; the token goes straight into the vault and Hindsight restarts with it."""
+    if not authed(request) or not vault_unlocked():
+        return page("<p>Not logged in or locked.</p>", 401)
+    code = "".join((await request.form()).get("code", "").split())
+    r = await anyio.to_thread.run_sync(keys.command, "code", code, 70, "cc_cmd", "cc_reply")
+    return page("<p>Login saved; Hindsight restarts with it.</p><p><a href=/>Continue</a></p>" if r == "ok"
+                else "<p>Login failed; start again.</p><p><a href=/>Back</a></p>", 200 if r == "ok" else 400)
 
 
 async def status(request: Request):
@@ -179,7 +236,7 @@ async def wiki(request: Request):
         return page("<p>Invalid path.</p>", 400)
     if not full.is_file():
         return page("<p>No such page.</p>", 404)
-    return page(f"<p><a href=/wiki/>Wiki</a> / {html.escape(path)}</p><pre>" + html.escape(full.read_text()) + "</pre>")
+    return page(f"<p><a href=/wiki/>Wiki</a> / {html.escape(path)}</p>" + MD.render(full.read_text()))
 
 
 async def upload(request: Request):
@@ -216,7 +273,11 @@ def track(app):
 web = Starlette(routes=[
     Route("/", home), Route("/setup", setup, methods=["POST"]), Route("/unlock", unlock, methods=["POST"]),
     Route("/lock", lock, methods=["POST"]), Route("/status", status), Route("/wiki/{path:path}", wiki),
-    Route("/upload", upload, methods=["POST"]), Route("/llm-key", llm_key, methods=["POST"])])
+    Route("/upload", upload, methods=["POST"]), Route("/llm-key", llm_key, methods=["POST"]),
+    Route("/unlock.js", lambda r: Response(UNLOCK_JS, media_type="text/javascript")), Route("/passkey", passkey_info),
+    Route("/passkey/register", passkey_register, methods=["POST"]),
+    Route("/passkey/unlock", passkey_unlock, methods=["POST"]),
+    Route("/claude-login", claude_login, methods=["POST"]), Route("/claude-login/code", claude_code, methods=["POST"])])
 
 
 async def idle_lock():

@@ -7,6 +7,8 @@ dependencies = []  # pinned in requirements.txt (installed first in the Dockerfi
 [project.scripts]
 memo0 = "memo0.web:main"
 memo0-admin = "memo0.admin:main"
+memo0-migrate = "memo0.migrate:main"
 
 [tool.setuptools]
 packages = ["memo0"]
+package-data = {memo0 = ["unlock.js"]}

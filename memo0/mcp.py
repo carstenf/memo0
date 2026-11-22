@@ -16,7 +16,7 @@ from typing import Any
 
 import anyio
 import httpx
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import FastMCP, Image
 from mcp.server.transport_security import TransportSecuritySettings
 
 from . import docs as _docs
@@ -66,6 +66,21 @@ def git(*args: str) -> str:
 
 
 _SEG = re.compile(r"^[A-Za-z0-9ÄÖÜäöüß_][A-Za-z0-9ÄÖÜäöüß_.\- ]*$")
+
+
+def commit(msg: str, *paths: str):
+    """Stage the given wiki paths (written or deleted) and make one commit as the calling client."""
+    client = _client.get() or "unknown"
+    git("add", "-A", "--", *paths)
+    git("-c", f"user.name={client}", "-c", f"user.email={client}@memo0", "commit", "-q", "--allow-empty",
+        "-m", f"{msg} ({client})")
+
+
+def write_page(full: Path, data: bytes):
+    full.parent.mkdir(parents=True, exist_ok=True)
+    tmp = full.with_name(f".{full.name}.tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, full)
 
 
 def safe_path(rel: str) -> Path:
@@ -180,14 +195,8 @@ def wiki_write(path: str, content: str, expected_version: str | None = None) -> 
     elif expected_version is not None:
         audit("wiki_write_conflict", path=path)
         return {"ok": False, "conflict": True, "current_version": None, "hint": "page does not exist"}
-    full.parent.mkdir(parents=True, exist_ok=True)
-    tmp = full.with_name(f".{full.name}.tmp")
-    tmp.write_bytes(data)
-    os.replace(tmp, full)
-    client = _client.get() or "unknown"
-    git("add", "--", path)
-    git("-c", f"user.name={client}", "-c", f"user.email={client}@memo0",
-        "commit", "-q", "--allow-empty", "-m", f"wiki_write {path} ({client})")
+    write_page(full, data)
+    commit(f"wiki_write {path}", path)
     audit("wiki_write", path=path)
     return {"ok": True, "path": path, "version": blob_version(data)}
 
@@ -401,7 +410,7 @@ async def docs_list(type: str | None = None, status: str | None = None,
 @mcp.tool()
 async def docs_search(query: str, k: int = 5, include_replaced: bool = False,
                       type: str | None = None) -> list[dict]:
-    """Search document text (keyword, incl. OCR text of scanned pages). Returns doc_id, title, page and snippet.
+    """Search document text (meaning + keywords, incl. OCR text of scanned pages). Returns doc_id, title, page, snippet.
 
     Always cite document title and page. Replaced versions are excluded unless include_replaced=True.
     """
@@ -419,6 +428,68 @@ async def docs_read(doc_id: str, pages: str) -> dict[str, Any]:
     require("docs:r")
     res = await anyio.to_thread.run_sync(lambda: _docs.read_pages(doc_id, pages))
     audit("docs_read", doc_id=doc_id, pages=pages)
+    return res
+
+
+@mcp.tool()
+async def docs_page_image(doc_id: str, page: int) -> Image:
+    """Image (PNG) of one page of the original document, e.g. to look at tables, graphics or signatures."""
+    require("docs:r")
+    png = await anyio.to_thread.run_sync(lambda: _docs.page_image(doc_id, page))
+    audit("docs_page_image", doc_id=doc_id, page=page)
+    return Image(data=png, format="png")
+
+
+@mcp.tool()
+async def docs_set_meta(doc_id: str, title: str | None = None, type: str | None = None,
+                        valid_from: str | None = None, valid_to: str | None = None,
+                        replaces: str | None = None, note: str | None = None) -> dict[str, Any]:
+    """Change metadata of a stored document; omitted fields stay. Dates YYYY-MM-DD.
+
+    replaces=<doc_id> marks that older document as replaced by this one - only after the owner confirmed it.
+    """
+    require("docs:w")
+    res = await anyio.to_thread.run_sync(lambda: _docs.set_meta(
+        doc_id, replaces, title=title, type=type, valid_from=valid_from, valid_to=valid_to, note=note))
+    audit("docs_set_meta", doc_id=doc_id)
+    return res
+
+
+@mcp.tool()
+async def docs_ingest_inbox(filename: str, title: str, type: str, valid_from: str | None = None,
+                            valid_to: str | None = None, replaces: str | None = None,
+                            note: str | None = None) -> dict[str, Any]:
+    """File a PDF the owner dropped into this instance's exchange folder (filename only, no path).
+
+    The PDF is stored in the vault and the source file deleted from the exchange folder after success.
+    replaces=<doc_id> only after the owner confirmed that the new document supersedes the old one.
+    """
+    require("docs:w")
+    res = await anyio.to_thread.run_sync(lambda: _docs.ingest_inbox(
+        filename, title, type, valid_from, valid_to, replaces, note))
+    audit("docs_ingest", doc_id=res["doc_id"], source="inbox")
+    return res
+
+
+@mcp.tool()
+async def docs_remove(doc_id: str) -> dict[str, Any]:
+    """Delete a document completely (index + original) - only after the owner confirmed it.
+
+    A document it had replaced becomes active again. The reply lists what may still hold it: wiki pages and
+    facts citing memo0://doc/<doc_id> (fix or forget them with the owner) and backups until they rotate out.
+    """
+    require("docs:w")
+    res = await anyio.to_thread.run_sync(lambda: _docs.remove(doc_id))
+    link = f"memo0://doc/{doc_id}"
+    res["wiki"] = sorted({h["path"] for h in wiki_search(link, 100)})
+    try:
+        hits = (await fact_recall(link, max_facts=50))["results"]
+        res["facts"] = [{"id": h["id"], "text": h["text"]} for h in hits if doc_id in h.get("text", "")]
+    except (RuntimeError, PermissionError) as e:
+        res["facts"] = f"not checked ({e}); recall {link} later"
+    res["backups"] = ("memo0 keeps no backups; host backups of the vault ciphertext (data_dir) still hold the "
+                      "document until they rotate out")
+    audit("docs_remove", doc_id=doc_id)
     return res
 
 

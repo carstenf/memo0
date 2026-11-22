@@ -34,13 +34,18 @@ services:
     user: root
     environment:
       HINDSIGHT_API_DATABASE_URL: postgresql://hindsight@pg:5432/hindsight
-      HINDSIGHT_API_LLM_PROVIDER: openai
-      HINDSIGHT_API_LLM_MODEL: gpt-4o-mini
+      HINDSIGHT_API_LLM_PROVIDER: ${llm_provider:?set llm_provider in memo0.toml}
+      HINDSIGHT_API_LLM_MODEL: ${llm_model:?set llm_model in memo0.toml}
       HINDSIGHT_API_LOG_LEVEL: warning          # info would log recall query text
       HINDSIGHT_API_SKIP_LLM_VERIFICATION: "true"  # start (and restart) without waiting on the LLM API
       HINDSIGHT_ENABLE_CP: "false"
       HF_HUB_OFFLINE: "1"
     volumes: [*data, "ctl:/ctl"]
+
+  embed:                                        # bge-m3 for document search; holds no data
+    build: embed
+    restart: always
+    init: true
 
   mcp:
     build: .

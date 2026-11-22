@@ -121,7 +121,7 @@ def test_a03_web_view_todos_offen_readonly(unlocked):
     assert inst.call("wiki_write", path="todos/offen.md", content=content,
                      expected_version=cur.get("version"))["ok"] is True
     r = inst.web.get("/wiki/todos/offen.md", auth=inst.auth())
-    assert r.status_code == 200 and line in r.text
+    assert r.status_code == 200 and line[2:] in r.text  # rendered list item: text without "- "
     assert "<textarea" not in r.text
     assert inst.web.post("/wiki/todos/offen.md", auth=inst.auth(), data={"content": "x"}).status_code in (404, 405)
     assert inst.web.get("/wiki/todos/offen.md").status_code == 401
