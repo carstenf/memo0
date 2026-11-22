@@ -1,0 +1,453 @@
+"""memo0 MCP: fact_* (Hindsight), wiki_* (git in the vault), docs_* (document index in the vault).
+
+Auth: bearer token -> SHA-256 lookup in <vault>/config/tokens.json (scopes per client). Locked vault: HTTP 503
+{"error": "locked", "unlock_url": public_url}. Audit: one JSON line per call to stdout - never content.
+"""
+import contextvars
+import hashlib
+import hmac
+import json
+import os
+import re
+import subprocess
+import time
+from pathlib import Path
+from typing import Any
+
+import anyio
+import httpx
+from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
+
+from . import docs as _docs
+from .config import CFG, HINDSIGHT_URL, PLAIN, TOKENS, WIKI
+from .keys import state
+
+MAX_PAGE_BYTES = 512 * 1024
+LAST_ACTIVITY = [time.time()]  # MCP and web requests (not /status) push the idle lock back
+
+_client = contextvars.ContextVar("client", default=None)
+_scopes = contextvars.ContextVar("scopes", default=frozenset())
+
+
+def audit(event: str, **fields):
+    rec = {"ts": round(time.time(), 3), "event": event, "client": _client.get(), **fields}
+    print(json.dumps(rec, ensure_ascii=False), flush=True)
+
+
+def vault_unlocked() -> bool:
+    """Vault state unlocked and the gocryptfs mount present (never touch the bare mount point)."""
+    return state() == "unlocked" and f" {PLAIN} fuse.gocryptfs " in Path("/proc/mounts").read_text()
+
+
+def lookup_token(token: str):
+    try:
+        data = json.loads(TOKENS.read_text())
+    except (OSError, ValueError):
+        return None
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    for entry in data.get("tokens", []):
+        if hmac.compare_digest(entry.get("sha256", ""), digest):
+            return entry.get("client"), frozenset(entry.get("scopes", []))
+    return None
+
+
+def require(scope: str):
+    if scope not in _scopes.get():
+        audit("denied", scope=scope)
+        raise PermissionError(f"missing scope {scope}")
+
+
+def git(*args: str) -> str:
+    out = subprocess.run(["git", "-C", str(WIKI), *args], capture_output=True, text=True, timeout=30)
+    if out.returncode != 0:
+        raise RuntimeError(f"git {args[0]} failed: {out.stderr.strip()[:300]}")
+    return out.stdout
+
+
+_SEG = re.compile(r"^[A-Za-z0-9ÄÖÜäöüß_][A-Za-z0-9ÄÖÜäöüß_.\- ]*$")
+
+
+def safe_path(rel: str) -> Path:
+    """Validate a wiki-relative path: no absolute, no '..', no hidden segments, .md only."""
+    if not isinstance(rel, str) or not rel or rel.startswith("/") or "\\" in rel or "\x00" in rel:
+        raise ValueError("invalid path")
+    parts = rel.split("/")
+    if any(p in ("", ".", "..") or not _SEG.match(p) for p in parts):
+        raise ValueError("invalid path segment")
+    if not rel.endswith(".md"):
+        raise ValueError("path must end with .md")
+    full = (WIKI / rel).resolve()
+    if WIKI.resolve() not in full.parents:
+        raise ValueError("path escapes wiki")
+    return full
+
+
+def blob_version(content: bytes) -> str:
+    # Same as `git hash-object`: stable version id for optimistic locking.
+    return hashlib.sha1(b"blob %d\0" % len(content) + content).hexdigest()
+
+
+mcp = FastMCP(
+    f"memo0-{CFG['name']}",
+    instructions=(
+        "Private long-term memory with three stores; pick one by asking 'can this become outdated?'. "
+        "No, original source -> docs (immutable, replaced only by a new version). "
+        "Yes and long -> wiki page (revised in place, read before writing, pass version as expected_version) "
+        "plus a pointer fact. Yes and short -> fact (fact_retain/fact_recall). "
+        "To answer, start with fact_recall and follow memo0:// pointers. "
+        "Fix a wrong fact with fact_edit, retire a wrong or duplicate one with fact_forget (reversible). "
+        "Never store secrets. Full rules: the memo0 skill (skill/SKILL.md in the memo0 repository)."
+    ),
+    stateless_http=True,
+    json_response=True,
+    streamable_http_path="/mcp",
+    transport_security=TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=[f"{CFG['bind']}:{CFG['mcp_port']}", CFG["bind"]],
+        allowed_origins=[],
+    ),
+)
+
+
+@mcp.tool()
+def wiki_list(prefix: str = "") -> list[str]:
+    """List wiki page paths (optionally only those starting with prefix)."""
+    require("wiki:r")
+    root = WIKI.resolve()
+    pages = sorted(
+        str(p.relative_to(root))
+        for p in root.rglob("*.md")
+        if ".git" not in p.relative_to(root).parts
+    )
+    audit("wiki_list", prefix=prefix)
+    return [p for p in pages if p.startswith(prefix)]
+
+
+@mcp.tool()
+def wiki_read(path: str) -> dict[str, Any]:
+    """Read a page. Returns content and version (pass version to wiki_write)."""
+    require("wiki:r")
+    full = safe_path(path)
+    audit("wiki_read", path=path)
+    if not full.is_file():
+        return {"path": path, "exists": False}
+    data = full.read_bytes()
+    return {"path": path, "exists": True, "version": blob_version(data), "content": data.decode("utf-8")}
+
+
+@mcp.tool()
+def wiki_search(query: str, limit: int = 20) -> list[dict]:
+    """Case-insensitive full-text search. Returns path, line number and line."""
+    require("wiki:r")
+    if not query.strip():
+        raise ValueError("empty query")
+    q = query.lower()
+    hits = []
+    root = WIKI.resolve()
+    for p in sorted(root.rglob("*.md")):
+        rel = p.relative_to(root)
+        if ".git" in rel.parts:
+            continue
+        for n, line in enumerate(p.read_text(errors="replace").splitlines(), 1):
+            if q in line.lower():
+                hits.append({"path": str(rel), "line": n, "text": line[:300]})
+                if len(hits) >= max(1, min(limit, 100)):
+                    audit("wiki_search", hits=len(hits))
+                    return hits
+    audit("wiki_search", hits=len(hits))
+    return hits
+
+
+@mcp.tool()
+def wiki_write(path: str, content: str, expected_version: str | None = None) -> dict[str, Any]:
+    """Create or overwrite a page (one git commit per write).
+
+    Overwriting an existing page requires expected_version from wiki_read;
+    on mismatch nothing is written and a conflict is reported.
+    """
+    require("wiki:w")
+    full = safe_path(path)
+    data = content.encode("utf-8")
+    if len(data) > MAX_PAGE_BYTES:
+        raise ValueError("page too large")
+    if full.exists():
+        current = blob_version(full.read_bytes())
+        if expected_version != current:
+            audit("wiki_write_conflict", path=path)
+            return {"ok": False, "conflict": True, "current_version": current,
+                    "hint": "read the page again and merge"}
+    elif expected_version is not None:
+        audit("wiki_write_conflict", path=path)
+        return {"ok": False, "conflict": True, "current_version": None, "hint": "page does not exist"}
+    full.parent.mkdir(parents=True, exist_ok=True)
+    tmp = full.with_name(f".{full.name}.tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, full)
+    client = _client.get() or "unknown"
+    git("add", "--", path)
+    git("-c", f"user.name={client}", "-c", f"user.email={client}@memo0",
+        "commit", "-q", "--allow-empty", "-m", f"wiki_write {path} ({client})")
+    audit("wiki_write", path=path)
+    return {"ok": True, "path": path, "version": blob_version(data)}
+
+
+# --- Facts: Hindsight of this stack (Postgres in the vault) ---
+FACT_BANK = CFG["hindsight_bank"]
+
+
+@mcp.tool()
+async def fact_retain(text: str, context: str | None = None) -> dict[str, Any]:
+    """Store a durable fact (1-2 self-contained sentences; no secrets/passwords).
+
+    Facts are extracted and deduplicated by Hindsight. Use the wiki for longer pages.
+    """
+    require("facts:w")
+    if not text.strip():
+        raise ValueError("empty text")
+    if len(text) > 8000:
+        raise ValueError("text too long (max 8000 chars) - use the wiki for long content")
+    client = _client.get() or "unknown"
+    item = {"content": text, "context": f"source={client}" + (f"; {context}" if context else "")}
+    # Hindsight's LLM extraction rewrites the text and often drops URLs/paths.
+    # Keep them verbatim in metadata + entities (not touched by the LLM).
+    links = _extract_links(text)
+    if links:
+        item["metadata"] = {"links": " | ".join(links)}
+        item["entities"] = [{"text": l} for l in links]
+    res = await _hs_req("POST", "/memories", {"async": False, "items": [item]})
+    audit("fact_retain", chars=len(text), links=len(links))
+    return {"ok": True, "links_kept": links, "result": res}
+
+
+async def _hs_req(method: str, path: str, body: dict | None = None, timeout: float = 120.0):
+    url = f"{HINDSIGHT_URL}/v1/default/banks/{FACT_BANK}{path}"
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as c:
+            r = await c.request(method, url, json=body)
+    except httpx.HTTPError as e:
+        raise RuntimeError(f"fact store unavailable ({type(e).__name__})") from None
+    if r.status_code == 404:
+        raise ValueError("fact not found")
+    if r.status_code >= 400:
+        raise RuntimeError(f"fact store error {r.status_code}: {r.text[:200]}")
+    return r.json()
+
+
+_UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+async def _get_curatable(fact_id: str) -> dict[str, Any]:
+    if not _UUID_RE.fullmatch(fact_id or ""):
+        raise ValueError("fact_id must be the full id from fact_recall")
+    mem = await _hs_req("GET", f"/memories/{fact_id}")
+    if mem.get("type") not in ("world", "experience"):
+        raise ValueError("observations are derived and cannot be changed directly; "
+                         "forget or edit the underlying facts instead")
+    return mem
+
+
+@mcp.tool()
+async def fact_forget(fact_id: str, reason: str | None = None, undo: bool = False) -> dict[str, Any]:
+    """Retire a wrong or outdated fact (by its id from fact_recall). Reversible: undo=True restores it.
+
+    The fact disappears from recall and its derived observations are rebuilt. Only for facts that are
+    wrong, duplicated or explicitly to be forgotten - for a changed situation, retain the new fact instead.
+    """
+    require("facts:w")
+    await _get_curatable(fact_id)
+    body = {"state": "valid"} if undo else {"state": "invalidated", "reason": (reason or "")[:500] or None}
+    res = await _hs_req("PATCH", f"/memories/{fact_id}", body)
+    audit("fact_forget", undo=undo)
+    return {"ok": True, "id": fact_id, "state": res.get("state")}
+
+
+@mcp.tool()
+async def fact_edit(fact_id: str, text: str) -> dict[str, Any]:
+    """Correct the text of an existing fact (by its id from fact_recall), e.g. to fix a value or a lost link.
+
+    Links/paths in the new text are kept verbatim. Derived observations are rebuilt.
+    """
+    require("facts:w")
+    if not text.strip() or len(text) > 8000:
+        raise ValueError("text must be 1-8000 chars")
+    mem = await _get_curatable(fact_id)
+    links = _extract_links(text)
+    ents = [e for e in (mem.get("entities") or []) if not _LINK_RE.fullmatch(e)]
+    body = {"text": text, "entities": links + [e for e in ents if e not in links]}
+    res = await _hs_req("PATCH", f"/memories/{fact_id}", body)
+    audit("fact_edit", chars=len(text), links=len(links))
+    return {"ok": True, "id": fact_id, "text": res.get("text", text), "links_kept": links}
+
+
+_LINK_RE = re.compile(
+    r"(?:memo0|https?)://[^\s)\]>\"'`,;]+"      # URLs incl. memo0://wiki/...
+    r"|(?<![\w/])/(?:[\w.@-]+/)+[\w.@-]+"          # absolute paths
+    r"|(?<![\w/:])(?:[\w-]+/)+[\w.-]+\.md\b"       # relative wiki paths like trading/x.md
+)
+
+
+def _extract_links(text: str) -> list[str]:
+    seen: list[str] = []
+    for m in _LINK_RE.findall(text):
+        m = m.rstrip(".:")
+        if m and m not in seen:
+            seen.append(m)
+    return seen[:10]
+
+
+def _restore_links(res):
+    """Re-attach links the extraction dropped from a fact's text."""
+    if not isinstance(res, dict):
+        return res
+    for r in res.get("results", []) or []:
+        # Links live as entities (set on retain, replaced by fact_edit); metadata.links is the
+        # immutable original and only counts while the link is still an entity of the fact.
+        ents = r.get("entities") or []
+        cand = [e for e in ents if _LINK_RE.fullmatch(e)]
+        cand += [l for l in ((r.get("metadata") or {}).get("links") or "").split(" | ") if l in ents]
+        missing = []
+        for l in cand:
+            if l and l not in r.get("text", "") and l not in missing:
+                missing.append(l)
+        if missing:
+            r["text"] = f'{r["text"]} [Links: {", ".join(missing)}]'
+    return res
+
+
+_SUFFIX_RE = re.compile(r"\s*(\| (When|Involving|Where):[^|]*|\[Links: [^\]]*\])")
+
+
+def _norm_fact(text: str) -> str:
+    t = _SUFFIX_RE.sub("", text or "")
+    t = _LINK_RE.sub("", t)
+    return re.sub(r"[\W_]+", " ", t).strip().lower()
+
+
+def _dedupe_facts(results: list) -> list:
+    """Drop near-duplicates (e.g. a world fact and its observation with the same wording).
+
+    Keeps the rank of the first hit, but the more complete text; links of dropped twins are merged.
+    """
+    kept: list[tuple[str, dict]] = []
+    for r in results:
+        n = _norm_fact(r.get("text", ""))
+        if not n:
+            continue
+        twin = next((i for i, (kn, _) in enumerate(kept) if n in kn or kn in n), None)
+        if twin is None:
+            kept.append((n, r))
+            continue
+        kn, kr = kept[twin]
+        winner, loser = (r, kr) if len(n) > len(kn) else (kr, r)
+        links = [l for l in _LINK_RE.findall(loser.get("text", "")) if l not in winner.get("text", "")]
+        if links:
+            winner = dict(winner, text=f'{winner["text"]} [Links: {", ".join(dict.fromkeys(links))}]')
+        kept[twin] = (max(n, kn, key=len), winner)
+    return [r for _, r in kept]
+
+
+@mcp.tool()
+async def fact_recall(query: str, budget: str = "low", max_facts: int = 15,
+                      max_tokens: int = 1500, verbose: bool = False) -> dict[str, Any]:
+    """Recall stored facts relevant to a query, most relevant first.
+
+    Returns compact facts (id, text incl. memo0:// links, type, date). Follow links with wiki_read.
+    budget: low | mid | high (search depth). max_facts (1-50) and max_tokens (256-8192) cap the
+    reply size - raise them only if the first answer is insufficient. verbose=True adds entities/scores.
+    """
+    require("facts:r")
+    if budget not in ("low", "mid", "high"):
+        raise ValueError("budget must be low, mid or high")
+    max_facts = max(1, min(int(max_facts), 50))
+    max_tokens = max(256, min(int(max_tokens), 8192))
+    try:
+        raw = _restore_links(await _hs_req(
+            "POST", "/memories/recall", {"query": query, "budget": budget, "max_tokens": max_tokens}))
+    except ValueError:  # 404: the bank exists only after the first retain
+        raw = {}
+    results = _dedupe_facts((raw.get("results") or []) if isinstance(raw, dict) else [])
+    total = len(results)
+    keep = ("id", "text", "type", "mentioned_at") + (("entities", "scores") if verbose else ())
+    facts = []
+    for r in results[:max_facts]:
+        f = {k: r.get(k) for k in keep if r.get(k) not in (None, [], {}, "")}
+        if not verbose and isinstance(f.get("mentioned_at"), str):
+            f["mentioned_at"] = f["mentioned_at"][:10]
+        facts.append(f)
+    # Top-level entities, chunks, trace and source_facts duplicate or pad the facts - not returned.
+    audit("fact_recall", hits=total, returned=len(facts))
+    out = {"results": facts}
+    if total > len(facts):
+        out["more"] = f"{total - len(facts)} further facts omitted; raise max_facts or refine the query"
+    return out
+
+
+# --- Documents ---
+
+@mcp.tool()
+async def docs_list(type: str | None = None, status: str | None = None,
+                    title_contains: str | None = None) -> list[dict]:
+    """List stored documents (contracts, policies, ...) with metadata.
+
+    type: a document type of this instance; status: active|replaced.
+    """
+    require("docs:r")
+    res = await anyio.to_thread.run_sync(lambda: _docs.list_docs(type, status, title_contains))
+    audit("docs_list", n=len(res))
+    return res
+
+
+@mcp.tool()
+async def docs_search(query: str, k: int = 5, include_replaced: bool = False,
+                      type: str | None = None) -> list[dict]:
+    """Search document text (keyword, incl. OCR text of scanned pages). Returns doc_id, title, page and snippet.
+
+    Always cite document title and page. Replaced versions are excluded unless include_replaced=True.
+    """
+    require("docs:r")
+    if not query.strip():
+        raise ValueError("empty query")
+    res = await anyio.to_thread.run_sync(lambda: _docs.search(query, k, include_replaced, type))
+    audit("docs_search", hits=len(res))
+    return res
+
+
+@mcp.tool()
+async def docs_read(doc_id: str, pages: str) -> dict[str, Any]:
+    """Read full text of pages of a document, e.g. pages="3" or "2-4" (max 10 pages)."""
+    require("docs:r")
+    res = await anyio.to_thread.run_sync(lambda: _docs.read_pages(doc_id, pages))
+    audit("docs_read", doc_id=doc_id, pages=pages)
+    return res
+
+
+async def send_json(send, status: int, body: dict, extra_headers=()):
+    payload = json.dumps(body).encode()
+    headers = [(b"content-type", b"application/json"), (b"content-length", str(len(payload)).encode()), *extra_headers]
+    await send({"type": "http.response.start", "status": status, "headers": headers})
+    await send({"type": "http.response.body", "body": payload})
+
+
+def auth_wrapper(app):
+    async def wrapped(scope, receive, send):
+        if scope["type"] != "http":
+            return await app(scope, receive, send)
+        if scope.get("path", "").rstrip("/") != "/mcp":
+            return await send_json(send, 404, {"error": "not found"})
+        if not vault_unlocked():
+            return await send_json(send, 503, {"error": "locked", "unlock_url": CFG["public_url"]})
+        auth = dict(scope.get("headers") or []).get(b"authorization", b"").decode("latin-1")
+        found = lookup_token(auth[7:].strip()) if auth[:7].lower() == "bearer " else None
+        if not found:
+            audit("unauthorized")
+            return await send_json(send, 401, {"error": "unauthorized"},
+                                   [(b"www-authenticate", b'Bearer realm="memo0"')])
+        LAST_ACTIVITY[0] = time.time()
+        t1, t2 = _client.set(found[0]), _scopes.set(found[1])
+        try:
+            return await app(scope, receive, send)
+        finally:
+            _client.reset(t1)
+            _scopes.reset(t2)
+    return wrapped

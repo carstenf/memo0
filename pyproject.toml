@@ -1,0 +1,12 @@
+[project]
+name = "memo0"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = []  # pinned in requirements.txt (installed first in the Dockerfile)
+
+[project.scripts]
+memo0 = "memo0.web:main"
+memo0-admin = "memo0.admin:main"
+
+[tool.setuptools]
+packages = ["memo0"]

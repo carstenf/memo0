@@ -1,0 +1,11 @@
+FROM python:3.12.12-slim-bookworm
+RUN apt-get update && apt-get install -y --no-install-recommends git tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng \
+    && rm -rf /var/lib/apt/lists/*
+ENV TESSDATA_PREFIX=/usr/share/tesseract-ocr/5/tessdata PYTHONUNBUFFERED=1 PIP_ROOT_USER_ACTION=ignore
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install --no-cache-dir --no-deps --retries 10 --timeout 60 -r requirements.txt
+COPY pyproject.toml .
+COPY memo0 memo0
+RUN pip install --no-cache-dir --no-deps .
+CMD ["memo0"]

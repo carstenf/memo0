@@ -1,0 +1,14 @@
+# memo0 instance config: copy to memo0.toml (or point $MEMO0_CONFIG at it). One file per instance.
+# Read by compose (binds, ports) and by the memo0 service; keys are flat `key = value` lines.
+name = "general"
+data_dir = "/srv/memo0-general/vault"        # gocryptfs ciphertext + keys.json (host path)
+inbox_dir = "/srv/austausch/memo0-general"   # exchange folder for docs_ingest_inbox (host path)
+bind = "127.0.0.1"
+web_port = 13110
+mcp_port = 13111
+hindsight_bank = "general"
+hindsight_llm_key_file = "/path/to/openai-api-key"   # Docker secret for Hindsight's LLM extraction
+idle_minutes = 30
+public_url = "https://memo0.example.internal"         # unlock page as seen by the browser (locked replies point here)
+web_user = "owner"
+doc_types = ["policy", "contract", "agreement", "notice", "invoice", "certificate", "other"]

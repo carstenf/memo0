@@ -1,0 +1,216 @@
+"""memo0 service: web on :8080 (setup/unlock/lock/status, read-only wiki view as markdown source, PDF upload)
+and MCP on :8081.
+
+The web view uses a session cookie set by setup/unlock (no Basic auth). Idle lock: no MCP or web request
+(except /status) for idle_minutes -> lock.
+"""
+import asyncio
+import html
+import json
+import secrets
+import subprocess
+import tempfile
+import time
+
+import anyio
+import httpx
+import uvicorn
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, JSONResponse, Response
+from starlette.routing import Route
+
+from . import docs, keys
+from .config import CFG, HINDSIGHT_URL, KEYS, PLAIN, TOKENS, WIKI
+from .mcp import LAST_ACTIVITY, auth_wrapper, mcp, safe_path, vault_unlocked
+
+COOKIE = "memo0_session"
+SESSIONS: set[str] = set()
+VAULT_LOCK = asyncio.Lock()
+CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+CSS = ("body{font:17px/1.5 -apple-system,sans-serif;max-width:760px;margin:0 auto;padding:12px 16px;"
+       "background:#fbfaf7;color:#1d1d1b}@media(prefers-color-scheme:dark){body{background:#161615;color:#e9e7e2}}"
+       "input,button{font:inherit;padding:8px;margin:4px 0}a{color:#2f5d50}pre{white-space:pre-wrap}")
+
+
+def page(body: str, status: int = 200) -> HTMLResponse:
+    title = html.escape(f"memo0 {CFG['name']}")
+    return HTMLResponse(f"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
+                        f"<title>{title}</title><style>{CSS}</style><h1>{title}</h1>{body}", status,
+                        headers={"content-security-policy": CSP, "cache-control": "no-store"})
+
+
+def form(action: str, field: str, label: str) -> str:
+    return (f"<form method=post action={action}><input type=password name={field} autocomplete=current-password "
+            f"placeholder='{label}' required><button>{label}</button></form>")
+
+
+def authed(request: Request) -> bool:
+    return request.cookies.get(COOKIE) in SESSIONS
+
+
+def with_session(resp: Response) -> Response:
+    token = secrets.token_urlsafe(32)
+    SESSIONS.add(token)
+    resp.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=CFG["public_url"].startswith("https"))
+    return resp
+
+
+def ensure_layout():
+    """Vault layout after each unlock: wiki git repo, token file, temp dir (uploads spool inside the vault)."""
+    if not vault_unlocked():
+        raise RuntimeError("vault not mounted")
+    for d in (WIKI, TOKENS.parent, PLAIN / "tmp"):
+        d.mkdir(parents=True, exist_ok=True)
+    if not (WIKI / ".git").exists():
+        subprocess.run(["git", "init", "-q", str(WIKI)], check=True)
+        subprocess.run(["git", "-C", str(WIKI), "-c", "user.name=memo0", "-c", "user.email=memo0@memo0", "commit",
+                        "-q", "--allow-empty", "-m", "init"], check=True)
+    if not TOKENS.exists():
+        TOKENS.write_text(json.dumps({"tokens": []}))
+    tempfile.tempdir = str(PLAIN / "tmp")
+
+
+async def vault_cmd(cmd: str, pw: str = "") -> str:
+    async with VAULT_LOCK:
+        r = await anyio.to_thread.run_sync(keys.command, cmd, pw)
+        if r == "unlocked":
+            await anyio.to_thread.run_sync(ensure_layout)
+            LAST_ACTIVITY[0] = time.time()
+        if r == "locked":
+            SESSIONS.clear()
+        return r
+
+
+async def home(request: Request):
+    if not KEYS.exists():
+        return page("<p>First run: choose the passphrase.</p>" + form("/setup", "new_passphrase", "Set passphrase"))
+    if vault_unlocked() and authed(request):
+        return page("<p>Unlocked.</p><p><a href=/wiki/>Wiki</a></p>"
+                    "<form method=post action=/upload enctype=multipart/form-data><input type=file name=file "
+                    "accept=application/pdf required><input name=title placeholder=Title required>"
+                    f"<input name=type placeholder='{'|'.join(CFG['doc_types'])}' required>"
+                    "<input type=date name=valid_from><input type=date name=valid_to>"
+                    "<input name=replaces placeholder='replaces doc_id'><input name=note placeholder=Note>"
+                    "<button>Upload PDF</button></form><form method=post action=/lock><button>Lock</button></form>")
+    return page(("<p>Unlocked - log in.</p>" if vault_unlocked() else "<p>Locked.</p>")
+                + form("/unlock", "passphrase", "Unlock"))
+
+
+async def setup(request: Request):
+    if KEYS.exists():
+        return page("<p>Already set up.</p>", 409)
+    phrase = (await request.form()).get("new_passphrase", "")
+    if len(phrase) < 12:
+        return page("<p>Passphrase too short (min 12 characters).</p>", 400)
+    pw = await anyio.to_thread.run_sync(keys.create, phrase)
+    if await vault_cmd("init", pw) != "unlocked":
+        return page("<p>Vault setup failed.</p>", 500)
+    return with_session(page("<p>Unlocked.</p><p><a href=/>Continue</a></p>"))
+
+
+async def unlock(request: Request):
+    phrase = (await request.form()).get("passphrase", "")
+    pw = await anyio.to_thread.run_sync(keys.unwrap, phrase) if KEYS.exists() else None
+    if pw is None:
+        return page("<p>Wrong passphrase.</p>" + form("/unlock", "passphrase", "Unlock"), 403)
+    if not vault_unlocked() and await vault_cmd("unlock", pw) != "unlocked":
+        return page("<p>Unlock failed.</p>", 500)
+    return with_session(page("<p>Unlocked.</p><p><a href=/>Continue</a></p>"))
+
+
+async def lock(request: Request):
+    if not authed(request):
+        return page("<p>Not logged in.</p>", 401)
+    await vault_cmd("lock")
+    return page("<p>Locked.</p>")
+
+
+async def status(request: Request):
+    hs = "down"
+    if vault_unlocked():
+        try:
+            async with httpx.AsyncClient(timeout=3) as c:
+                hs = "ready" if (await c.get(f"{HINDSIGHT_URL}/health")).status_code == 200 else "starting"
+        except httpx.HTTPError:
+            hs = "starting"
+    st = "unlocked" if vault_unlocked() else "locking" if keys.state() == "locking" else "locked"
+    return JSONResponse({"state": st, "hindsight": hs})
+
+
+async def wiki(request: Request):
+    if not authed(request):
+        return page("<p>Not logged in.</p>", 401)
+    if not vault_unlocked():
+        return page("<p>Locked.</p>", 503)
+    path = request.path_params["path"]
+    if not path or path.endswith("/"):
+        pages = sorted(str(p.relative_to(WIKI)) for p in WIKI.rglob("*.md") if ".git" not in p.parts)
+        items = "".join(f"<li><a href='/wiki/{html.escape(p)}'>{html.escape(p)}</a>" for p in pages
+                        if p.startswith(path))
+        return page(f"<ul>{items}</ul>")
+    try:
+        full = safe_path(path)
+    except ValueError:
+        return page("<p>Invalid path.</p>", 400)
+    if not full.is_file():
+        return page("<p>No such page.</p>", 404)
+    return page(f"<p><a href=/wiki/>Wiki</a> / {html.escape(path)}</p><pre>" + html.escape(full.read_text()) + "</pre>")
+
+
+async def upload(request: Request):
+    if not authed(request):
+        return JSONResponse({"error": "not logged in"}, 401)
+    if not vault_unlocked():
+        return JSONResponse({"error": "locked"}, 503)
+    f = await request.form(max_files=1, max_fields=10)
+    file = f.get("file")
+    if not hasattr(file, "read"):
+        return JSONResponse({"error": "file missing"}, 400)
+    data = await file.read()
+    meta = {k: (f.get(k) or None) for k in ("title", "type", "valid_from", "valid_to", "replaces", "note")}
+    try:
+        res = await anyio.to_thread.run_sync(lambda: docs.ingest_pdf(
+            data, meta["title"], meta["type"], meta["valid_from"], meta["valid_to"], meta["replaces"], meta["note"],
+            None, "web"))
+    except docs.IngestError as e:
+        return JSONResponse({"error": str(e)}, 400)
+    finally:
+        await f.close()
+    print(json.dumps({"ts": round(time.time(), 3), "event": "docs_ingest", "doc_id": res["doc_id"]}), flush=True)
+    return JSONResponse(res)
+
+
+def track(app):
+    async def wrapped(scope, receive, send):
+        if scope["type"] == "http" and scope["path"] != "/status":
+            LAST_ACTIVITY[0] = time.time()
+        await app(scope, receive, send)
+    return wrapped
+
+
+web = Starlette(routes=[
+    Route("/", home), Route("/setup", setup, methods=["POST"]), Route("/unlock", unlock, methods=["POST"]),
+    Route("/lock", lock, methods=["POST"]), Route("/status", status), Route("/wiki/{path:path}", wiki),
+    Route("/upload", upload, methods=["POST"])])
+
+
+async def idle_lock():
+    while True:
+        await asyncio.sleep(10)
+        if vault_unlocked() and time.time() - LAST_ACTIVITY[0] > CFG["idle_minutes"] * 60:
+            print(json.dumps({"ts": round(time.time(), 3), "event": "idle_lock"}), flush=True)
+            await vault_cmd("lock")
+
+
+async def serve():
+    if vault_unlocked():
+        await anyio.to_thread.run_sync(ensure_layout)
+    servers = [uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=port, log_level="warning", access_log=False,
+                                             server_header=False))
+               for app, port in ((track(web), 8080), (auth_wrapper(mcp.streamable_http_app()), 8081))]
+    await asyncio.gather(idle_lock(), *(s.serve() for s in servers))
+
+
+def main():
+    asyncio.run(serve())

@@ -1,0 +1,4 @@
+# memo0 stack: `docker compose -p memo0-<name> up -d`; all values come from memo0.toml (or $MEMO0_CONFIG).
+include:
+  - path: stack.yaml
+    env_file: ${MEMO0_CONFIG:-memo0.toml}
