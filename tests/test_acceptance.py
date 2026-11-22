@@ -1,0 +1,463 @@
+"""memo0 acceptance cases A1-A18 + A3b (PRD v1 section 5), one test per case, in PRD order.
+
+Run: MEMO0_TESTDATA=<test vault root> .venv/bin/pytest tests -m "not manual"
+A10 checks for markers collected by the tests before it, so run the file in order.
+"""
+import base64
+import hashlib
+import http.server
+import json
+import os
+import sqlite3
+import subprocess
+import threading
+import time
+import tomllib
+from pathlib import Path
+
+import httpx
+import pymupdf
+import pytest
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
+
+from conftest import (REPO, START, Stack, b64d, instance_config, scanned_page_pdf, vault_root,
+                      text_pdf, uid, write_toml)
+
+MARKERS: list[str] = []  # titles, queries and secrets that must never reach a log or disk in plaintext
+
+
+def mark(s: str) -> str:
+    MARKERS.append(s)
+    return s
+
+
+def recall_texts(inst, query: str) -> list[dict]:
+    return inst.call("fact_recall", query=mark(query))["results"]
+
+
+def search(inst, query: str, **kw) -> list[dict]:
+    return inst.call("docs_search", query=mark(query), **kw)
+
+
+def upload_ok(inst, pdf: bytes, **meta) -> dict:
+    r = inst.upload(pdf, **meta)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def doc(inst, doc_id: str) -> dict | None:
+    return next((d for d in inst.call("docs_list") if d["doc_id"] == doc_id), None)
+
+
+def find_leaks(stacks, needles: list[str]) -> list[str]:
+    """Places (compose logs, host journal, host /tmp, container /tmp) that contain a needle."""
+    pattern = "\n".join(needles)
+    found = []
+    texts = {f"logs {s.name}": s.logs() for s in stacks}
+    texts["journal"] = subprocess.run(["journalctl", "--since", START, "-q", "--no-pager", "-o", "cat"],
+                                      capture_output=True, text=True).stdout
+    for where, text in texts.items():
+        found += [f"{n[:4]}.. in {where}" for n in needles if n in text]
+    tmp = subprocess.run(["grep", "-rlFs", "-f", "/dev/stdin", "/tmp"], input=pattern,
+                         capture_output=True, text=True).stdout.split()
+    found += [f"host {f}" for f in tmp]
+    for s in stacks:
+        for svc in ("vault", "pg", "hindsight", "mcp"):
+            out = s.sh(svc, "grep -rlFs -f /dev/stdin /tmp", input=pattern).split()
+            found += [f"{s.name}/{svc} {f}" for f in out]
+    return found
+
+
+def in_data_dir(path: Path, script: str, input=None) -> str:
+    """Run a shell script on the instance data dir (root-owned files) in a throwaway container."""
+    return subprocess.run(["docker", "run", "--rm", "-i", "-v", f"{path}:/d:ro", "alpine:3.20", "sh", "-c", script],
+                          input=input, capture_output=True, text=True, timeout=300).stdout
+
+
+def vault_password(inst) -> bytes:
+    keys = json.loads(in_data_dir(inst.cfg["data_dir"], "cat /d/keys.json"))
+    w = next(w for w in keys["wraps"] if w["kind"] == "passphrase")
+    kek = Scrypt(salt=b64d(w["salt"]), length=32, n=w["n"], r=w["r"], p=w["p"]).derive(inst.passphrase.encode())
+    return AESGCM(kek).decrypt(b64d(w["nonce"]), b64d(w["ct"]), None)
+
+
+# --- A1-A3b: facts, wiki, todos ------------------------------------------------------------------
+
+def test_a01_facts_retain_recall_edit_forget(unlocked):
+    inst, code = unlocked, uid("quokka")
+    assert inst.call("fact_retain", text=f"The memo0 test animal code is {code}.")["ok"] is True
+    fact = next(h for h in recall_texts(inst, f"memo0 test animal code {code}") if code in h["text"])
+    assert {"id", "text", "type"} <= set(fact)
+    new = uid("wombat")
+    e = inst.call("fact_edit", fact_id=fact["id"], text=f"The memo0 test animal code is {new}.")
+    assert e["ok"] is True and e["id"] == fact["id"]
+    assert any(h["id"] == fact["id"] and new in h["text"] for h in recall_texts(inst, f"animal code {new}"))
+    f = inst.call("fact_forget", fact_id=fact["id"], reason="test")
+    assert f == {"ok": True, "id": fact["id"], "state": "invalidated"}
+    assert all(h["id"] != fact["id"] for h in recall_texts(inst, f"animal code {new}"))
+    assert inst.call("fact_forget", fact_id=fact["id"], undo=True)["state"] == "valid"
+    assert any(h["id"] == fact["id"] for h in recall_texts(inst, f"animal code {new}"))
+
+
+def test_a02_wiki_write_versions(unlocked):
+    inst, path = unlocked, f"tests/{uid('a2-')}.md"
+    v1 = inst.call("wiki_write", path=path, content="one\n")
+    assert v1["ok"] is True
+    n = inst.wiki_commits()
+    conflict = inst.call("wiki_write", path=path, content="two\n")
+    assert conflict["ok"] is False and conflict["conflict"] is True and conflict["current_version"] == v1["version"]
+    assert inst.wiki_commits() == n
+    v2 = inst.call("wiki_write", path=path, content="two\n", expected_version=v1["version"])
+    assert v2["ok"] is True and inst.wiki_commits() == n + 1
+    page = inst.call("wiki_read", path=path)
+    assert page["content"] == "two\n" and page["version"] == v2["version"]
+
+
+def test_a03_web_view_todos_offen_readonly(unlocked):
+    inst, line = unlocked, uid("- a3 test line ")
+    cur = inst.call("wiki_read", path="todos/offen.md")
+    content = (cur.get("content") or "# Offen\n") + line + "\n"
+    assert inst.call("wiki_write", path="todos/offen.md", content=content,
+                     expected_version=cur.get("version"))["ok"] is True
+    r = inst.web.get("/wiki/todos/offen.md", auth=inst.auth())
+    assert r.status_code == 200 and line in r.text
+    assert "<textarea" not in r.text
+    assert inst.web.post("/wiki/todos/offen.md", auth=inst.auth(), data={"content": "x"}).status_code in (404, 405)
+    assert inst.web.get("/wiki/todos/offen.md").status_code == 401
+
+
+def test_a03b_todo_tools(unlocked):
+    inst, project = unlocked, uid("a3b-")
+    page, items = f"todos/{project}.md", [uid("buy milk "), uid("call bank ")]
+    n = inst.wiki_commits()
+    inst.call("todo_add", project=project, item=items[0], context="A3b test project")
+    assert inst.wiki_commits() == n + 1
+    inst.call("todo_add", project=project, item=items[1])
+    assert inst.wiki_commits() == n + 2
+    text = inst.call("wiki_read", path=page)["content"]
+    assert all(f"- [ ] {i}" in text for i in items) and "A3b test project" in text
+    assert project in inst.call("wiki_read", path="todos/offen.md")["content"]
+    listed = json.dumps(inst.call("todo_list", project=project))
+    assert all(i in listed for i in items)
+    assert project in json.dumps(inst.call("todo_list"))
+    inst.call("todo_done", project=project, item=items[0])
+    assert inst.wiki_commits() == n + 3
+    text = inst.call("wiki_read", path=page)["content"]
+    assert items[0] not in text and items[1] in text
+    inst.call("todo_done", project=project, item=items[1])
+    assert inst.wiki_commits() == n + 4
+    assert inst.call("wiki_read", path=page)["exists"] is False
+    assert project not in inst.call("wiki_read", path="todos/offen.md")["content"]
+
+
+# --- A4-A9: documents ----------------------------------------------------------------------------
+
+def test_a04_upload_text_pdf(unlocked):
+    inst, title, word = unlocked, mark(uid("Hausrat-A4-")), uid("ankerwort")
+    pdf = text_pdf(["Seite eins der Police.", "Seite zwei.", f"Seite drei enthaelt {word}."])
+    res = upload_ok(inst, pdf, title=title, type="policy", valid_from="2026-01-01", valid_to="2027-01-01")
+    assert res["doc_id"] and res["pages"] == 3
+    d = doc(inst, res["doc_id"])
+    assert d["title"] == title and d["pages"] == 3 and d["valid_from"] == "2026-01-01"
+    assert any(h["doc_id"] == res["doc_id"] and h["page"] == 3 for h in search(inst, word))
+    assert find_leaks([inst], [title]) == []
+
+
+def test_a04b_ingest_from_exchange_folder(unlocked):
+    inst, title, word = unlocked, mark(uid("Kfz-A4b-")), uid("tauschwort")
+    name = f"{uid('a4b-')}.pdf"
+    src = inst.cfg["inbox_dir"] / name
+    src.write_bytes(text_pdf(["Erste Seite.", f"Zweite Seite mit {word}.", "Dritte Seite."]))
+    res = inst.call("docs_ingest_inbox", filename=name, title=title, type="contract",
+                    valid_from="2026-02-01", valid_to="2028-02-01", note="a4b")
+    assert res["doc_id"] and res["pages"] == 3
+    assert doc(inst, res["doc_id"])["title"] == title
+    assert any(h["doc_id"] == res["doc_id"] and h["page"] == 2 for h in search(inst, word))
+    assert not src.exists()
+    assert find_leaks([inst], [title]) == []
+
+
+def test_a05_ocr_scanned_page(unlocked):
+    inst = unlocked
+    pdf = scanned_page_pdf("Deckblatt Gebaeudeversicherung Musterstadt.",
+                           "Die Kündigungsfrist beträgt drei Monate zum Quartalsende. Zaunkönig Gartenhaus.")
+    res = upload_ok(inst, pdf, title=mark(uid("Scan-A5-")), type="policy")
+    assert res["pages"] == 2
+    assert any(h["doc_id"] == res["doc_id"] and h["page"] == 2 for h in search(inst, "Zaunkönig"))
+    assert any(h["doc_id"] == res["doc_id"] and h["page"] == 1 for h in search(inst, "Musterstadt"))
+
+
+def test_a06_search_hits_title_page_replaced_hidden(unlocked):
+    inst, word = unlocked, uid("suchwort")
+    old = upload_ok(inst, text_pdf([f"Alte Fassung {word}."]), title=mark(uid("A6-alt-")), type="contract")
+    new = upload_ok(inst, text_pdf([f"Neue Fassung {word}."]), title=mark(uid("A6-neu-")), type="contract",
+                    replaces=old["doc_id"])
+    hits = search(inst, word)
+    assert hits and all(h["title"] and h["page"] >= 1 for h in hits)
+    ids = {h["doc_id"] for h in hits}
+    assert new["doc_id"] in ids and old["doc_id"] not in ids
+    assert {old["doc_id"], new["doc_id"]} <= {h["doc_id"] for h in search(inst, word, include_replaced=True)}
+
+
+def test_a07_page_image_png(unlocked):
+    inst = unlocked
+    res = upload_ok(inst, text_pdf(["Seite eins.", "Seite zwei mit Tabelle."]), title=mark(uid("A7-")), type="other")
+    images = []
+    for page in (1, 2):
+        r = inst.rpc("docs_page_image", doc_id=res["doc_id"], page=page)
+        img = next(c for c in r.json()["result"]["content"] if c["type"] == "image")
+        assert img["mimeType"] == "image/png"
+        images.append(b64d(img["data"]))
+    assert images[1][:8] == b"\x89PNG\r\n\x1a\n" and images[0] != images[1]
+    assert pymupdf.Pixmap(images[1]).width >= 600
+
+
+def test_a08_replace(unlocked):
+    inst, word = unlocked, uid("vertragswort")
+    a = upload_ok(inst, text_pdf([f"Vertrag A {word}."]), title=mark(uid("A8-A-")), type="contract")
+    b = upload_ok(inst, text_pdf([f"Vertrag B {word}."]), title=mark(uid("A8-B-")), type="contract",
+                  replaces=a["doc_id"])
+    assert doc(inst, a["doc_id"])["status"] == "replaced" and doc(inst, b["doc_id"])["status"] == "active"
+    both = {h["doc_id"] for h in search(inst, word, include_replaced=True)}
+    assert {a["doc_id"], b["doc_id"]} <= both
+
+
+def test_a09_remove(unlocked):
+    inst, word = unlocked, uid("loeschwort")
+    a = upload_ok(inst, text_pdf([f"Fassung A {word}."]), title=mark(uid("A9-A-")), type="contract")
+    b = upload_ok(inst, text_pdf([f"Fassung B {word}."]), title=mark(uid("A9-B-")), type="contract",
+                  replaces=a["doc_id"])
+    link, page = f"memo0://doc/{b['doc_id']}", f"tests/{uid('a9-')}.md"
+    inst.call("wiki_write", path=page, content=f"Quelle: {link}\n")
+    inst.call("fact_retain", text=f"The A9 test contract is stored at {link}.")
+    reply = inst.call("docs_remove", doc_id=b["doc_id"])
+    assert doc(inst, b["doc_id"]) is None
+    assert b["doc_id"] not in {h["doc_id"] for h in search(inst, word, include_replaced=True)}
+    assert inst.sh("mcp", f'find "$MEMO0_VAULT" -name "*{b["doc_id"]}*"').strip() == ""
+    assert inst.rpc("docs_page_image", doc_id=b["doc_id"], page=1).json()["result"]["isError"] is True
+    assert doc(inst, a["doc_id"])["status"] == "active"
+    assert page in json.dumps(reply["wiki"]) and reply["facts"] and reply["backups"]
+
+
+# --- A10-A15: encryption, unlock, idle, agents, instances ---------------------------------------
+
+def test_a10_locked_on_disk_only_ciphertext(unlocked):
+    inst = unlocked
+    pw = vault_password(inst)
+    secrets_ = [x for x in (pw.decode(errors="ignore"), pw.hex(), base64.b64encode(pw).decode(),
+                            inst.passphrase) if x]
+    inst.lock()
+    data = inst.cfg["data_dir"]
+    assert str(data) not in Path("/proc/self/mountinfo").read_text()
+    names = {Path(p).name for p in in_data_dir(data, "find /d").split()}
+    assert not names & {"wiki", "todos", "offen.md", "docs", ".git", "pg_wal", "originals"}
+    assert in_data_dir(data, "grep -rlF -f /dev/stdin /d", input="\n".join(MARKERS + secrets_)).strip() == ""
+    assert find_leaks([inst], MARKERS + secrets_) == []
+
+
+def test_a11_unlock_passphrase(inst):
+    if inst.status()["state"] != "locked":
+        inst.lock()
+    wrong = mark(uid("wrong-passphrase-"))
+    r = inst.unlock(wrong)
+    assert r.status_code == 403 and inst.status()["state"] == "locked"
+    assert inst.rpc("wiki_list").status_code == 503
+    assert inst.unlock().status_code == 200
+    inst.wait_ready()
+    assert "results" in inst.call("fact_recall", query=mark(uid("ready check ")))
+    assert find_leaks([inst], [wrong, inst.passphrase]) == []
+
+
+@pytest.mark.manual
+def test_a12_passkey_prf_unlock():
+    """Manual (Carsten, iPhone Safari), on the test instance behind Caddy TLS:
+    1. Open the test instance URL, unlock with the passphrase.
+    2. Tap "Register passkey", confirm with Face ID (iCloud Keychain).
+    3. Tap "Lock"; the page shows the locked state.
+    4. Reload, tap "Unlock with passkey", confirm with Face ID - do NOT enter the passphrase.
+    5. Expected: page shows "unlocked"; the chat's wiki_list on the test instance works.
+    6. Report iOS version and result to the builder.
+    """
+    pytest.skip("manual: see docstring")
+
+
+@pytest.mark.slow
+def test_a13_idle_lock(unlocked):
+    inst = unlocked
+    time.sleep(inst.cfg["idle_minutes"] * 60 + 60)  # no request of any kind in between
+    r = inst.rpc("wiki_list")
+    assert r.status_code == 503
+    assert r.json() == {"error": "locked", "unlock_url": inst.cfg["public_url"]}
+    assert inst.status()["state"] == "locked"
+    assert inst.unlock().status_code == 200
+    inst.wait_ready()
+
+
+class InjectProxy(http.server.BaseHTTPRequestHandler):
+    """Stands in for the OneCLI gateway: forwards absolute-URI requests and injects the bearer token."""
+    token = ""
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["content-length"]))
+        r = httpx.post(self.path, content=body, timeout=120, headers={
+            "content-type": "application/json", "accept": self.headers.get("accept", "*/*"),
+            "authorization": f"Bearer {self.token}"})
+        self.send_response(r.status_code)
+        self.send_header("content-type", r.headers.get("content-type", "application/json"))
+        self.send_header("content-length", str(len(r.content)))
+        self.end_headers()
+        self.wfile.write(r.content)
+
+    def log_message(self, *a):
+        pass
+
+
+def bridge_call(inst, proxy_port: int, tool: str) -> dict:
+    req = {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": tool, "arguments": {}}}
+    out = subprocess.run(["node", str(REPO / "bridge" / "memo0-bridge.mjs"), inst.mcp_url],
+                         input=json.dumps(req) + "\n", capture_output=True, text=True, timeout=120,
+                         env=dict(os.environ, HTTP_PROXY=f"http://127.0.0.1:{proxy_port}"))
+    return json.loads(out.stdout.splitlines()[0])
+
+
+def test_a14_agent_bridge(unlocked):
+    inst = unlocked
+    InjectProxy.token = inst.new_token("agent-test", ["wiki:r", "facts:r", "docs:r"])
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 13119), InjectProxy)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        ok = bridge_call(inst, 13119, "wiki_list")
+        assert "result" in ok and not ok["result"].get("isError")
+        inst.lock()
+        locked = json.dumps(bridge_call(inst, 13119, "wiki_list"))
+        assert "locked" in locked and inst.cfg["public_url"] in locked
+    finally:
+        srv.shutdown()
+    assert inst.unlock().status_code == 200
+    inst.wait_ready()
+
+
+def test_a15_two_instances(unlocked, inst2):
+    inst = unlocked
+    assert inst.cfg["data_dir"] != inst2.cfg["data_dir"] and inst.cfg["mcp_port"] != inst2.cfg["mcp_port"]
+    path = f"tests/{uid('a15-')}.md"
+    inst.call("wiki_write", path=path, content="only in test\n")
+    assert inst2.call("wiki_read", path=path)["exists"] is False
+    assert inst2.rpc("wiki_list", token=inst.token).status_code == 401
+    inst2.lock()
+    assert inst2.rpc("wiki_list").status_code == 503
+    assert path in inst.call("wiki_list", prefix="tests/")
+    assert inst2.unlock().status_code == 200
+
+
+# --- A16-A18: migration, restart, fresh host ----------------------------------------------------
+
+def fake_memory1(root: Path, tag: str) -> dict:
+    """A small copy in memory1's layout: wiki git repo, docs.db (memory1 schema) + originals, fact export."""
+    wiki, docs = root / "wiki", root / "docs"
+    (wiki / tag).mkdir(parents=True)
+    for i in range(3):
+        (wiki / tag / f"page{i}.md").write_text(f"# Page {i}\n")
+    subprocess.run(["git", "init", "-q"], cwd=wiki, check=True)
+    subprocess.run(["git", "add", "."], cwd=wiki, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"], cwd=wiki, check=True)
+    (docs / "originals").mkdir(parents=True)
+    db = sqlite3.connect(docs / "docs.db")
+    db.executescript((Path(__file__).parent / "memory1_schema.sql").read_text())
+    for i in range(2):
+        doc_id, text = f"doc-{tag[-6:]}{i:04d}", f"Migrated document {i} {tag}"
+        pdf = text_pdf([text])
+        (docs / "originals" / f"{doc_id}.pdf").write_bytes(pdf)
+        db.execute("INSERT INTO documents (doc_id, title, type, sha256, pages, source) VALUES (?,?,?,?,1,'admin')",
+                   (doc_id, f"{tag} doc {i}", "contract", hashlib.sha256(pdf).hexdigest()))
+        db.execute("INSERT INTO pages VALUES (?,1,?)", (doc_id, text))
+        db.execute("INSERT INTO chunks (doc_id, page, chunk_no, text, emb) VALUES (?,1,0,?,?)",
+                   (doc_id, text, bytes(4096)))
+    db.commit()
+    db.close()
+    facts = [{"text": f"Migration fact {i} has code {tag}x{i}.", "type": "world"} for i in range(3)]
+    (root / "facts.jsonl").write_text("".join(json.dumps(f) + "\n" for f in facts))
+    return {"pages": 3, "docs": 2, "facts": 3}
+
+
+def checksums(root: Path) -> dict:
+    return {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def test_a16_migration(unlocked):
+    inst, tag = unlocked, uid("m1copy")
+    src = vault_root() / "m1src" / tag
+    expected = fake_memory1(src, tag)
+    before = checksums(src)
+    n_docs = len(inst.call("docs_list"))
+
+    def migrate(*flags):
+        out = inst.compose("run", "--rm", "-T", "-v", f"{src}:/src:ro", "mcp", "memo0-migrate", "/src", *flags)
+        return json.loads(out.stdout.strip().splitlines()[-1])
+
+    assert migrate("--dry-run") == expected
+    assert inst.call("wiki_list", prefix=f"{tag}/") == [] and len(inst.call("docs_list")) == n_docs
+    assert migrate() == expected
+    assert len(inst.call("wiki_list", prefix=f"{tag}/")) == expected["pages"]
+    assert len(inst.call("docs_list")) == n_docs + expected["docs"]
+    for i in range(expected["facts"]):
+        assert any(f"{tag}x{i}" in h["text"] for h in recall_texts(inst, f"migration fact code {tag}x{i}"))
+    assert checksums(src) == before
+
+
+def restart_count(inst, service: str) -> int:
+    cid = inst.compose("ps", "-q", service).stdout.strip()
+    return int(subprocess.run(["docker", "inspect", "-f", "{{.RestartCount}}", cid],
+                              capture_output=True, text=True).stdout)
+
+
+@pytest.mark.parametrize("service,tool,args", [("hindsight", "fact_recall", {"query": "restart check"}),
+                                               ("mcp", "wiki_list", {})])
+def test_a17_restart_after_kill(unlocked, service, tool, args):
+    inst = unlocked
+    n, t0 = restart_count(inst, service), time.time()
+    inst.kill_main(service)
+    inst.wait(lambda: restart_count(inst, service) == n + 1, 60)
+    inst.wait(lambda: inst.rpc(tool, **args).json()["result"].get("isError") is False, 60 - (time.time() - t0))
+    assert time.time() - t0 <= 60
+
+
+@pytest.mark.slow
+def test_a18_fresh_host_copy():
+    root = vault_root() / "a18"
+    subprocess.run(["rm", "-rf", str(root / "memo0")], check=True)
+    root.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "clone", "-q", str(REPO), str(root / "memo0")], check=True)
+    clone = root / "memo0"
+    cfg = tomllib.loads((clone / "config.example.toml").read_text())
+    cfg.update(instance_config("test3", 13130, vault_root()))
+    cfg["inbox_dir"].mkdir(parents=True, exist_ok=True)
+    write_toml(clone / "memo0.toml", cfg)
+    st = Stack("test3", cfg, clone / "memo0.toml", workdir=clone)
+    st.down()
+    try:
+        st.up()
+        assert 'name="new_passphrase"' in st.web.get("/").text
+        st.setup()
+        st.token = st.new_token("a18")
+        pdf = scanned_page_pdf("Deckblatt.", "Der Wasserschaden wurde am Montag gemeldet. Hagelkorn.")
+        res = upload_ok(st, pdf, title=uid("A18-"), type="notice")
+        assert any(h["doc_id"] == res["doc_id"] and h["page"] == 2 for h in st.call("docs_search", query="Hagelkorn"))
+        code = uid("a18code")
+        assert st.call("fact_retain", text=f"The fresh host check code is {code}.")["ok"] is True
+        assert any(code in h["text"] for h in st.call("fact_recall", query=f"fresh host check code {code}")["results"])
+        conf = json.loads(st.compose("config", "--format", "json").stdout)
+        allowed = (str(clone), str(cfg["data_dir"]), str(cfg["inbox_dir"]))
+        for name, svc in conf["services"].items():
+            for v in svc.get("volumes", []):
+                if v["type"] == "bind":
+                    assert v["source"].startswith(allowed), (name, v["source"])
+            assert "build" in svc or not svc["image"].endswith(":latest"), name
+        for df in clone.rglob("Dockerfile*"):
+            for line in df.read_text().splitlines():
+                if line.upper().startswith("FROM "):
+                    image = line.split()[1]
+                    assert ":" in image and not image.endswith(":latest"), (df.name, line)
+    finally:
+        st.down()
