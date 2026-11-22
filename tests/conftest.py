@@ -8,7 +8,7 @@ Contract the implementation must meet (all tests rely on it):
   POST /lock; GET /status -> {"state": "locked|unlocked", "hindsight": "ready|..."}.
   /status does not count as activity for the idle lock.
   Wiki view GET /wiki/<path>, upload POST /upload (multipart: file, title, type, valid_from,
-  valid_to, replaces, note); both Basic auth (web_user, passphrase).
+  valid_to, replaces, note); both need the session cookie memo0_session set by /setup or /unlock.
 - MCP (port mcp_port, path /mcp): stateless JSON-RPC, bearer token. Locked: HTTP 503
   {"error": "locked", "unlock_url": public_url}.
 - Tokens: `docker compose exec -T mcp memo0-admin token-add <client> <scope>...` prints the token.
@@ -77,6 +77,15 @@ def write_toml(path: Path, cfg: dict):
     path.write_text("\n".join(toml_line(k, v) for k, v in cfg.items()) + "\n")
 
 
+class SessionAuth(httpx.Auth):
+    def __init__(self, session):
+        self.session = session
+
+    def auth_flow(self, request):
+        request.headers["cookie"] = f"memo0_session={self.session}"
+        yield request
+
+
 class Stack:
     def __init__(self, name: str, cfg: dict, cfg_path: Path, workdir: Path = REPO):
         self.name, self.cfg, self.cfg_path, self.workdir = name, cfg, cfg_path, workdir
@@ -85,6 +94,7 @@ class Stack:
         self.web = httpx.Client(base_url=cfg["public_url"], timeout=120)
         self.mcp_url = f"http://127.0.0.1:{cfg['mcp_port']}/mcp"
         self.token = None
+        self.session = None
 
     def compose(self, *args, input=None, check=True) -> subprocess.CompletedProcess:
         env = dict(os.environ)
@@ -115,12 +125,19 @@ class Stack:
         return self.web.get("/status").json()
 
     def setup(self):
-        r = self.web.post("/setup", data={"new_passphrase": self.passphrase})
+        r = self.login(self.web.post("/setup", data={"new_passphrase": self.passphrase}))
         assert r.status_code == 200, r.text
         self.wait_ready()
 
     def unlock(self, passphrase=None) -> httpx.Response:
-        return self.web.post("/unlock", data={"passphrase": passphrase or self.passphrase})
+        return self.login(self.web.post("/unlock", data={"passphrase": passphrase or self.passphrase}))
+
+    def login(self, r: httpx.Response) -> httpx.Response:
+        """Keep the session cookie for auth() only, so requests without auth stay anonymous."""
+        if r.status_code == 200:
+            self.session = r.cookies.get("memo0_session")
+        self.web.cookies.clear()
+        return r
 
     def wait_ready(self):
         def ready():
@@ -134,7 +151,7 @@ class Stack:
         self.wait(lambda: self.status()["state"] == "locked", 60)
 
     def auth(self):
-        return (self.cfg["web_user"], self.passphrase)
+        return SessionAuth(self.session)
 
     def new_token(self, client: str, scopes=SCOPES) -> str:
         return self.compose("exec", "-T", "mcp", "memo0-admin", "token-add", client, *scopes).stdout.strip()
