@@ -31,6 +31,11 @@ EDITING = "page is being edited by the owner in the wiki view; try again later"
 def lock_file(page: str) -> Path:
     """Lock file of a wiki page given as Otter page name ('todos/offen') or file path ('todos/offen.md')."""
     return LOCKS / quote(page.removesuffix(".md").lower(), safe="")
+
+
+def editing(*paths: str) -> bool:
+    """One of the pages is open in the owner's Otter editor (lock younger than 30 min)."""
+    return any((f := lock_file(p)).exists() and time.time() - f.stat().st_mtime < 1800 for p in paths)
 LAST_ACTIVITY = [time.time()]  # MCP and web requests (not /status) push the idle lock back
 
 _client = contextvars.ContextVar("client", default=None)
@@ -177,8 +182,7 @@ def wiki_write(path: str, content: str, expected_version: str | None = None) -> 
     data = content.encode("utf-8")
     if len(data) > MAX_PAGE_BYTES:
         raise ValueError("page too large")
-    lock = lock_file(path)
-    if lock.exists() and time.time() - lock.stat().st_mtime < 1800:
+    if editing(path):
         return {"ok": False, "error": EDITING}
     if full.exists():
         current = blob_version(full.read_bytes())

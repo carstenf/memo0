@@ -4,7 +4,7 @@ its index line. Every call is one wiki commit.
 """
 from typing import Any
 
-from .mcp import WIKI, commit, mcp, require, safe_path, write_file
+from .mcp import EDITING, WIKI, commit, editing, mcp, require, safe_path, write_file
 
 INDEX = "todos/offen.md"
 # First content of the index (manual for the owner); project lines are appended under "## Projekte".
@@ -77,6 +77,8 @@ def todo_add(project: str, item: str, context: str | None = None) -> dict[str, A
     rel, item = page_of(project), " ".join(item.split())
     if not item:
         raise ValueError("empty item")
+    if editing(rel, INDEX):
+        return {"ok": False, "error": EDITING}
     full = WIKI / rel
     text = full.read_text() if full.is_file() else f"# {project}\n\n" + (f"{context.strip()}\n\n" if context else "")
     text = (text if text.endswith("\n") else text + "\n") + f"- [ ] {item}\n"
@@ -92,6 +94,8 @@ def todo_done(project: str, item: str) -> dict[str, Any]:
     """Delete a done item (exact text from todo_list); the last one deletes the project page and its index line."""
     require("wiki:w")
     rel = page_of(project)
+    if editing(rel, INDEX):
+        return {"ok": False, "error": EDITING}
     full, target = WIKI / rel, f"- [ ] {' '.join(item.split())}"
     lines = full.read_text().splitlines() if full.is_file() else []
     if target not in lines:

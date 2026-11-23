@@ -64,7 +64,7 @@ services:
       DISABLE_REGISTRATION: "true"
       COMMIT_MESSAGE: OPTIONAL
       RETAIN_PAGE_NAME_CASE: "true"
-      LOG_LEVEL: WARNING
+      LOG_LEVEL: ERROR                          # Otter WARNING lines name pages (wiki.py:447 "Not found <page>")
       SIDEBAR_MENUTREE_FOCUS: "OFF"              # whole tree, not only the current subtree (default SUBTREE)
       SIDEBAR_MENUTREE_MAXDEPTH: "2"             # top folders + one level
     volumes:
