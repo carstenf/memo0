@@ -1,0 +1,51 @@
+# memo0
+
+One instance = one encrypted vault (docs, wiki, todos, facts) behind an MCP server and a small web page.
+Agent rules: `skill/SKILL.md`. Host setup for a real instance (swap, ports, Caddy, backups): `docs/host-steps.md`.
+
+## Start
+
+    cp config.example.toml /srv/memo0-<name>/memo0.toml          # edit name, data_dir, inbox_dir, ports, public_url
+    cd <repo root>
+    MEMO0_CONFIG=/srv/memo0-<name>/memo0.toml docker compose -p memo0-<name> up -d --build
+
+Run from the repo root; `compose.yaml` includes `stack.yaml`. Without `MEMO0_CONFIG` it reads `./memo0.toml`.
+Use the same `-p memo0-<name>` (and `MEMO0_CONFIG`) for every later `docker compose` command of this instance.
+
+## First run (Safari, `public_url`)
+
+- The first visit asks for the passphrase. The LLM key field is optional: without a key, docs, wiki and todos work,
+  but the fact tools answer `fact store unavailable` (Hindsight starts only once a key or Claude Code login is saved).
+  Save it later on the unlocked page (OpenAI key or Claude Code login, `llm_provider` in memo0.toml).
+- Passphrase: no length rule is enforced; use a long one. It cannot be changed. If the passphrase is lost and no
+  passkey is registered, the vault cannot be opened again: the data is gone, backups included (they are ciphertext).
+  `keys.json` in data_dir is needed as well; back it up with the ciphertext.
+- Passkeys need https (`public_url` behind Caddy). Plain http works for the passphrase only (tests).
+- Lock by hand with the Lock button on the unlocked page; it also locks after `idle_minutes` without requests.
+
+## Agent tokens
+
+    docker compose -p memo0-<name> exec -T mcp memo0-admin token-add <client> <scope>...
+
+The vault must be unlocked. Scopes: `docs:r docs:w wiki:r wiki:w facts:r facts:w` (r = list/read/search,
+w = file/write/edit/remove; todos use `wiki:*`; `docs_remove` also needs `wiki:r` and `facts:r` for its holder check).
+Unknown scopes are refused. There is no list or revoke command: tokens are stored by SHA-256 with their client name in
+`/data/plain/config/tokens.json` inside the `mcp` container; to revoke, delete that client's entry there (unlocked).
+
+## MCP
+
+`POST <bind>:<mcp_port>/mcp` with `Authorization: Bearer <token>`, `Accept: application/json, text/event-stream`,
+JSON-RPC; stateless (no session id). Agents normally use `node bridge/memo0-bridge.mjs <mcp url>` as a stdio MCP
+server; the token is injected by the HTTP proxy (OneCLI), so the agent never sees it.
+Locked: every request gets HTTP 503 `{"error": "locked", "unlock_url": "<public_url>"}` (also before auth). Through
+the bridge the call fails with `memo0: HTTP 503: locked, unlock at <public_url>`.
+
+## Notes
+
+- Exchange folder (`inbox_dir`): the owner must be able to write there. memo0 runs as root in its container and
+  deletes the source file after filing; no extra rights are needed unless the host maps root (e.g. root-squash NFS).
+- `docs_search` `score`: rank fusion (RRF, 1/(60+rank) summed over vector and keyword ranks), only for ordering,
+  not a similarity; about 0.033 = top in both lists.
+- Todos: after the last item of the last project, `todos/offen.md` stays as an empty page (`# Offen`).
+- While unlocked, the plaintext is mounted at `<data_dir>/plain` on the host, mode 0700, owner uid 999 (Postgres' uid);
+  only root (and that uid) can read it.

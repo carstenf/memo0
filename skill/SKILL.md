@@ -18,7 +18,7 @@ Ask: **can this become outdated?** No, it is an original source → Docs. Yes an
 
 ## Locked instance
 
-The vault is encrypted and locks itself after the configured idle time. While locked every tool answers `locked` with an `unlock_url`. Then:
+The vault is encrypted and locks itself after the configured idle time. While locked every call fails with HTTP 503 `locked` (bridge: `memo0: HTTP 503: locked, unlock at <unlock_url>`). Then:
 - tell the owner in one line: "memo0 is locked - unlock here: <unlock_url>" (passphrase or passkey in Safari);
 - do not retry in a loop; continue when the owner says it is unlocked;
 

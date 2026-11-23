@@ -8,6 +8,7 @@ import asyncio
 import base64
 import html
 import json
+import os
 from pathlib import Path
 import secrets
 import subprocess
@@ -304,4 +305,5 @@ async def serve():
 
 
 def main():
+    os.umask(0o077)  # files/dirs memo0 (and git, SQLite) creates in the vault: 0600/0700
     asyncio.run(serve())

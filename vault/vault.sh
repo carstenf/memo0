@@ -20,7 +20,7 @@ lock() {
 unlock() {
   mounted || printf '%s\n' "$1" | as999 gocryptfs -q -nosyslog -allow_other $C $P >/dev/null \
     || { echo failed; return; }
-  mkdir -p $P/pg && chmod 700 $P/pg
+  chmod 700 $P && mkdir -p $P/pg && chmod 700 $P/pg  # plaintext root: only 999 (owner) and root callers
   echo unlocked > $S; echo unlocked
 }
 

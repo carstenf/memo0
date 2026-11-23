@@ -92,10 +92,11 @@ def blob_version(content: bytes) -> str:
 mcp = FastMCP(
     f"memo0-{CFG['name']}",
     instructions=(
-        "Private long-term memory with three stores; pick one by asking 'can this become outdated?'. "
+        "Private long-term memory with four stores (docs, wiki, todos, facts); pick one by asking "
+        "'can this become outdated?'. "
         "No, original source -> docs (immutable, replaced only by a new version). "
         "Yes and long -> wiki page (revised in place, read before writing, pass version as expected_version) "
-        "plus a pointer fact. Yes and short -> fact (fact_retain/fact_recall). "
+        "plus a pointer fact. Yes and short -> fact (fact_retain/fact_recall). Something to do -> todo_add. "
         "To answer, start with fact_recall and follow memo0:// pointers. "
         "Fix a wrong fact with fact_edit, retire a wrong or duplicate one with fact_forget (reversible). "
         "Never store secrets. Full rules: the memo0 skill (skill/SKILL.md in the memo0 repository)."

@@ -12,8 +12,14 @@ reachable and keep plaintext off the host disk. Run them once per host or per in
      (`cswap /dev/disk/by-id/<part> /dev/urandom swap,cipher=aes-xts-plain64,size=512`), point `/etc/fstab` at
      `/dev/mapper/cswap`, `swapoff -a && systemctl daemon-reload && swapon -a`.
    - Swap file: replace it with zram (`zram-tools`) or the crypttab form on a partition.
+   - Lenovo1 (checked 2026-11-23): a plain, unencrypted 4 GB swap file `/swap.img`, fully in use. The owner decides
+     at deploy: zram, encrypted swap partition, or no swap.
 2. **FUSE for Docker:** `/dev/fuse` present (`modprobe fuse`). The `vault` container needs it plus
    `apparmor:unconfined` and `SYS_ADMIN` (set in stack.yaml).
+3. **uid 999:** gocryptfs and Postgres run as uid/gid 999, so on the host the vault files belong to 999 (on Lenovo1
+   `dnsmasq:systemd-journal`). While unlocked, `<data_dir>/plain` is mode 0700 for that owner: only root and uid 999
+   can read it. uid 999 must therefore stay a system account without login and must not run other services that
+   handle untrusted input (`getent passwd 999`).
 
 ## Per instance
 
