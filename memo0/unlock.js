@@ -4,10 +4,11 @@ const b64 = (b) => btoa(String.fromCharCode(...new Uint8Array(b)));
 const unb64 = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
 const rnd = () => crypto.getRandomValues(new Uint8Array(32));
 const say = (t) => { document.getElementById('pkmsg').textContent = t; };
-const info = () => fetch('/passkey').then((r) => r.json());
+const P = new URL(document.currentScript.src).pathname.replace(/\/unlock\.js$/, '');  // path prefix (public_url)
+const info = () => fetch(P + '/passkey').then((r) => r.json());
 
 async function post(url, body) {
-  const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const r = await fetch(P + url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   return r.json();
 }
 

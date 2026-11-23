@@ -14,6 +14,7 @@ import secrets
 import subprocess
 import tempfile
 import time
+from urllib.parse import urlsplit
 
 import anyio
 import httpx
@@ -29,13 +30,14 @@ from .config import CFG, HINDSIGHT_URL, KEYS, LLM_KEY, PLAIN, TOKENS, WIKI
 from .mcp import LAST_ACTIVITY, auth_wrapper, mcp, safe_path, vault_unlocked, write_file
 
 COOKIE = "memo0_session"
+P = urlsplit(CFG["public_url"]).path.rstrip("/")  # path prefix when served under a sub-path (Caddy strips it)
 SESSIONS: set[str] = set()
 VAULT_LOCK = asyncio.Lock()
 CSP = ("default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'self'; "
        "base-uri 'none'; frame-ancestors 'none'")
 MD = MarkdownIt("commonmark", {"html": False}).enable("table")
 UNLOCK_JS = (Path(__file__).parent / "unlock.js").read_bytes()
-PASSKEY_MSG = "<p id=pkmsg></p><script src=/unlock.js></script>"
+PASSKEY_MSG = f"<p id=pkmsg></p><script src={P}/unlock.js></script>"
 CSS = ("body{font:17px/1.5 -apple-system,sans-serif;max-width:760px;margin:0 auto;padding:12px 16px;"
        "background:#fbfaf7;color:#1d1d1b}@media(prefers-color-scheme:dark){body{background:#161615;color:#e9e7e2}}"
        "input,button{font:inherit;padding:8px;margin:4px 0}a{color:#2f5d50}pre{white-space:pre-wrap}")
@@ -49,13 +51,13 @@ def page(body: str, status: int = 200) -> HTMLResponse:
 
 
 def form(action: str, field: str, label: str, extra: str = "") -> str:
-    return (f'<form method="post" action="{action}"><input type="password" name="{field}" '
+    return (f'<form method="post" action="{P}{action}"><input type="password" name="{field}" '
             f'placeholder="{label}" required>{extra}<button>{label}</button></form>')
 
 
 CLAUDE = CFG["llm_provider"] == "claude-code"  # fact extraction via a Claude Code login instead of an OpenAI key
 KEY_FIELD = "" if CLAUDE else '<input type="password" name="llm_key" placeholder="OpenAI API key (facts)">'
-CRED_FORM = ("<form method=post action=/claude-login><button>Claude Code login (facts)</button></form>" if CLAUDE
+CRED_FORM = (f"<form method=post action={P}/claude-login><button>Claude Code login (facts)</button></form>" if CLAUDE
              else form("/llm-key", "llm_key", "Save OpenAI key"))
 
 
@@ -81,7 +83,7 @@ def refuse(request: Request, as_json: bool = False) -> Response | None:
 def with_session(resp: Response) -> Response:
     token = secrets.token_urlsafe(32)
     SESSIONS.add(token)
-    resp.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=CFG["public_url"].startswith("https"))
+    resp.set_cookie(COOKIE, token, httponly=True, samesite="strict", secure=CFG["public_url"].startswith("https"), path=P + "/")
     return resp
 
 
@@ -114,15 +116,15 @@ async def home(request: Request):
         return page("<p>First run: choose the passphrase.</p>"
                     + form("/setup", "new_passphrase", "Set passphrase", KEY_FIELD))
     if vault_unlocked() and authed(request):
-        return page("<p>Unlocked.</p><p><a href=/wiki/>Wiki</a></p>"
-                    "<form method=post action=/upload enctype=multipart/form-data><input type=file name=file "
+        return page(f"<p>Unlocked.</p><p><a href={P}/wiki/>Wiki</a></p>"
+                    f"<form method=post action={P}/upload enctype=multipart/form-data><input type=file name=file "
                     "accept=application/pdf required><input name=title placeholder=Title required>"
                     f"<input name=type placeholder='{'|'.join(CFG['doc_types'])}' required>"
                     "<input type=date name=valid_from><input type=date name=valid_to>"
                     "<input name=replaces placeholder='replaces doc_id'><input name=note placeholder=Note>"
                     "<button>Upload PDF</button></form>" + CRED_FORM
                     + "<p><input type=password id=pkpass placeholder=Passphrase><button id=pkreg>Register passkey"
-                    "</button></p><form method=post action=/lock><button>Lock</button></form>" + PASSKEY_MSG)
+                    f"</button></p><form method=post action={P}/lock><button>Lock</button></form>" + PASSKEY_MSG)
     return page(("<p>Unlocked - log in.</p>" if vault_unlocked() else "<p>Locked.</p>")
                 + form("/unlock", "passphrase", "Unlock")
                 + ("<p><button id=pkunlock>Unlock with passkey</button></p>" if keys.passkeys() else "") + PASSKEY_MSG)
@@ -148,7 +150,7 @@ async def setup(request: Request):
         print(f"setup failed: {type(e).__name__}: {e}", flush=True)
         await vault_cmd("wipe")
         return page("<p>Setup failed; nothing was kept. Try again.</p>", 500)
-    return with_session(page("<p>Unlocked.</p><p><a href=/>Continue</a></p>"))
+    return with_session(page(f"<p>Unlocked.</p><p><a href={P}/>Continue</a></p>"))
 
 
 async def unlock(request: Request):
@@ -158,7 +160,7 @@ async def unlock(request: Request):
         return page("<p>Wrong passphrase.</p>" + form("/unlock", "passphrase", "Unlock"), 403)
     if not vault_unlocked() and await vault_cmd("unlock", pw) != "unlocked":
         return page("<p>Unlock failed.</p>", 500)
-    return with_session(page("<p>Unlocked.</p><p><a href=/>Continue</a></p>"))
+    return with_session(page(f"<p>Unlocked.</p><p><a href={P}/>Continue</a></p>"))
 
 
 async def passkey_info(request: Request):
@@ -196,7 +198,7 @@ async def llm_key(request: Request):
     if r := refuse(request):
         return r
     await anyio.to_thread.run_sync(save_llm_key, (await request.form()).get("llm_key", ""))
-    return page("<p>Key saved; Hindsight restarts with it.</p><p><a href=/>Continue</a></p>")
+    return page(f"<p>Key saved; Hindsight restarts with it.</p><p><a href={P}/>Continue</a></p>")
 
 
 async def claude_login(request: Request):
@@ -216,8 +218,8 @@ async def claude_code(request: Request):
         return r
     code = "".join((await request.form()).get("code", "").split())
     r = await anyio.to_thread.run_sync(keys.command, "code", code, 70, "cc_cmd", "cc_reply")
-    return page("<p>Login saved; Hindsight restarts with it.</p><p><a href=/>Continue</a></p>" if r == "ok"
-                else f"<p>Login failed ({html.escape(r)}); start again.</p><p><a href=/>Back</a></p>",
+    return page(f"<p>Login saved; Hindsight restarts with it.</p><p><a href={P}/>Continue</a></p>" if r == "ok"
+                else f"<p>Login failed ({html.escape(r)}); start again.</p><p><a href={P}/>Back</a></p>",
                 200 if r == "ok" else 400)
 
 
@@ -238,7 +240,7 @@ async def wiki(request: Request):
     path = request.path_params["path"]
     if not path or path.endswith("/"):
         pages = sorted(str(p.relative_to(WIKI)) for p in WIKI.rglob("*.md") if ".git" not in p.parts)
-        items = "".join(f"<li><a href='/wiki/{html.escape(p)}'>{html.escape(p)}</a>" for p in pages
+        items = "".join(f"<li><a href='{P}/wiki/{html.escape(p)}'>{html.escape(p)}</a>" for p in pages
                         if p.startswith(path))
         return page(f"<ul>{items}</ul>")
     try:
@@ -247,7 +249,7 @@ async def wiki(request: Request):
         return page("<p>Invalid path.</p>", 400)
     if not full.is_file():
         return page("<p>No such page.</p>", 404)
-    return page(f"<p><a href=/wiki/>Wiki</a> / {html.escape(path)}</p>" + MD.render(full.read_text()))
+    return page(f"<p><a href={P}/wiki/>Wiki</a> / {html.escape(path)}</p>" + MD.render(full.read_text()))
 
 
 async def upload(request: Request):

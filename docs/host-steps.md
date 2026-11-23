@@ -27,23 +27,59 @@ reachable and keep plaintext off the host disk. Run them once per host or per in
    examples are dev/test ports). Bind to 127.0.0.1 (or the WireGuard address if Caddy runs on another host).
 2. **Directories:** `data_dir` (ciphertext + keys.json; created root-owned by compose) and `inbox_dir` (exchange
    folder, writable by the owner). Neither may be inside another instance's dir.
-3. **Caddy route** (TLS; passkeys need https), one site per instance:
+3. **Caddy route** (TLS; passkeys need https). Default: paths on an existing host (like /hindsight), no DNS.
+   MCP and web get separate prefixes, because the MCP path needs OAuth and the web path must not have it:
 
-       memo0-<name>.<domain> {
-           handle /mcp* {
-               reverse_proxy 127.0.0.1:<mcp_port> {
-                   header_up Host 127.0.0.1:<mcp_port>
-               }
+       handle /memo0-<name>/.well-known/oauth-authorization-server {     # OAuth discovery per path: without
+           rewrite * /.well-known/oauth-authorization-server             # these the Claude app does not
+           reverse_proxy localhost:3600                                  # recognise the authentication
+       }
+       handle /memo0-<name>/.well-known/oauth-protected-resource {
+           header Content-Type application/json
+           respond `{"resource":"https://<host>/memo0-<name>/","authorization_servers":["https://<host>"]}` 200
+       }
+       @memo0_<name>_mcp path /memo0-<name> /memo0-<name>/                # connector URL https://<host>/memo0-<name>
+       handle @memo0_<name>_mcp {
+           forward_auth localhost:3600 {
+               uri /oauth/validate
+               copy_headers Authorization
            }
-           handle {
-               reverse_proxy 127.0.0.1:<web_port>
+           rewrite * /mcp
+           reverse_proxy <bind>:<mcp_port> {
+               header_up Host <bind>:<mcp_port>
+               header_up -Origin
+               header_up Authorization "Bearer <memo0 token for the connector>"
            }
        }
+       handle /memo0-<name>/mcp* {                                       # same, for clients that add /mcp
+           forward_auth localhost:3600 {
+               uri /oauth/validate
+               copy_headers Authorization
+           }
+           uri strip_prefix /memo0-<name>
+           reverse_proxy <bind>:<mcp_port> {
+               header_up Host <bind>:<mcp_port>
+               header_up -Origin
+               header_up Authorization "Bearer <memo0 token for the connector>"
+           }
+       }
+       redir /memo0-<name>-web /memo0-<name>-web/ 308
+       handle /memo0-<name>-web/* {                                      # web: no forward_auth
+           uri strip_prefix /memo0-<name>-web
+           reverse_proxy <bind>:<web_port>
+       }
 
+   `public_url` in memo0.toml = `https://<host>/memo0-<name>-web/`: the web pages take their link, form, script
+   and cookie paths from its path (Caddy strips it, memo0 sees `/...`); locked MCP replies point there. WebAuthn
+   rpId = the host.
    The `header_up Host` line is required: the MCP server's DNS-rebinding guard accepts only `<bind>:<mcp_port>`
-   or `<bind>` as Host (memo0/mcp.py, `allowed_hosts`) and answers 421 to the public host name. If the MCP port
-   is not to be public, leave out the `/mcp` handle and reach it over WireGuard (agents via the bridge).
-   `public_url` in memo0.toml = `https://memo0-<name>.<domain>` (locked replies point there; secure cookie).
+   or `<bind>` as Host (memo0/mcp.py, `allowed_hosts`) and answers 421 to the public host name; `-Origin` because
+   it allows no browser origin. If the MCP port is not to be public, leave out the MCP and discovery handles and reach it over
+   WireGuard (agents via the bridge).
+   Alternative, own subdomain: `memo0-<name>.<domain> { handle /mcp* { reverse_proxy ... } handle { reverse_proxy
+   <bind>:<web_port> } }` with `public_url = https://memo0-<name>.<domain>`.
+   Rootful Docker: a port published on the WireGuard address skips ufw; limit it with a `DOCKER-USER` rule
+   (conntrack `--ctorigdstport`, allow only the Caddy host).
 4. **Backups:** the host backup copies `data_dir` (ciphertext and keys.json only; never the mounted `plain/`).
    Deleted documents stay in these backups until they rotate out (docs_remove says so).
 5. **Agents:** one token per client (`docker compose -p memo0-<name> exec -T mcp memo0-admin token-add <client>
