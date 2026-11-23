@@ -19,7 +19,7 @@ KEY = "/data/plain/config/llm_key"
 CSI = rb"\x1b\[[0-9;?]*[ -/]*[@-~]"
 ANSI = CSI + rb"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][A-Za-z0-9]|\x1b[=>78]"
 URL = rb"\x1b\]8;[^;]*;(https://[^\x07\x1b]+/oauth/authorize[^\x07\x1b]+)"
-TOKEN = rb"(sk-ant-oat[A-Za-z0-9_-]{20,})[^A-Za-z0-9_-]"  # needs the char after it: never a partial read
+TOKEN = rb"sk-ant-oat[A-Za-z0-9_-]{80,500}AA"  # as NanoClaw (setup/lib/captured-token.ts): full token ends in AA
 SECRET = r"sk-ant-\S+|[A-Za-z0-9_#=-]{24,}"  # tokens, code#state, PKCE values
 
 
@@ -45,6 +45,18 @@ def wait_for(out, start, pattern, timeout, reader):
             return m and m.group(1).decode()
         time.sleep(0.5)
     return None
+
+
+def find_token(out, start, timeout, reader):
+    """Last token in the CLI output after CSI escapes and all bytes <= 0x20 (wrap padding, CR/LF) are removed;
+    setup-token echoes partial output first, so wait until the output settles and take the last match."""
+    def last():
+        return ([b""] + re.findall(TOKEN, re.sub(rb"[\x00-\x20]", b"", re.sub(CSI, b"", bytes(out[start:])))))[-1]
+    t0 = time.time()
+    while time.time() - t0 < timeout and not last() and reader.is_alive():
+        time.sleep(0.5)
+    time.sleep(2)
+    return last().decode() or None
 
 
 def reason(raw, code):
@@ -88,7 +100,7 @@ while True:
         os.write(fd, arg.encode())
         time.sleep(1)  # Enter apart from the text, else Ink may take it as part of a paste
         os.write(fd, b"\r")
-        token = wait_for(out, start, TOKEN, 60, reader)
+        token = find_token(out, start, 60, reader)
         stored = bool(token) and os.path.ismount("/data/plain")
         if stored:
             os.umask(0o077)
