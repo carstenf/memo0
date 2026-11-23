@@ -5,9 +5,12 @@
 "failed: <last CLI lines>" with tokens and codes masked. The token goes only into the vault; the code passes only
 through the FIFO. A thread keeps reading the pty so the CLI never blocks on a full terminal.
 """
+import fcntl
 import os
 import pty
 import re
+import struct
+import termios
 import threading
 import time
 
@@ -16,7 +19,7 @@ KEY = "/data/plain/config/llm_key"
 CSI = rb"\x1b\[[0-9;?]*[ -/]*[@-~]"
 ANSI = CSI + rb"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][A-Za-z0-9]|\x1b[=>78]"
 URL = rb"\x1b\]8;[^;]*;(https://[^\x07\x1b]+/oauth/authorize[^\x07\x1b]+)"
-TOKEN = rb"(sk-ant-oat[A-Za-z0-9_-]{20,})"
+TOKEN = rb"(sk-ant-oat[A-Za-z0-9_-]{20,})[^A-Za-z0-9_-]"  # needs the char after it: never a partial read
 SECRET = r"sk-ant-\S+|[A-Za-z0-9_#=-]{24,}"  # tokens, code#state, PKCE values
 
 
@@ -73,8 +76,9 @@ while True:
         if pid == 0:
             os.path.ismount("/data/plain") or os._exit(1)  # never write to the bare mount point
             os.makedirs("/data/plain/tmp/cc", exist_ok=True)
-            os.environ.update(HOME="/data/plain/tmp/cc", TERM="xterm", COLUMNS="4000")  # CLI state only inside the vault
+            os.environ.update(HOME="/data/plain/tmp/cc", TERM="xterm")  # CLI state only inside the vault
             os.execv(CLI, ["claude", "setup-token"])
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 4000, 0, 0))  # 0x0 pty: the CLI wraps at 80, cutting the token
         out = bytearray()
         reader = threading.Thread(target=drain, args=(fd, out), daemon=True)
         reader.start()

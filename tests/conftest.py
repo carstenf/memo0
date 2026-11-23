@@ -64,7 +64,7 @@ def instance_config(name: str, base_port: int, root: Path) -> dict:
     cfg = {
         "name": name, "data_dir": root / name / "vault", "inbox_dir": austausch() / f"memo0-{name}",
         "bind": "127.0.0.1", "web_port": base_port, "mcp_port": base_port + 1,
-        "hindsight_bank": name, "llm_provider": "openai", "llm_model": "gpt-4o-mini", "idle_minutes": 2, "public_url": f"http://127.0.0.1:{base_port}",
+        "llm_provider": "openai", "llm_model": "gpt-4o-mini", "idle_minutes": 2, "public_url": f"http://127.0.0.1:{base_port}",
         "doc_types": ["policy", "contract", "notice", "other"],
     }
     return cfg

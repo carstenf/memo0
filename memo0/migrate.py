@@ -18,10 +18,8 @@ from pathlib import Path
 import httpx
 
 from . import docs
-from .config import CFG, HINDSIGHT_URL, WIKI
+from .config import FACT_BANK, WIKI
 from .mcp import _client, commit, vault_unlocked, write_file
-
-BANK = f"{HINDSIGHT_URL}/v1/default/banks/{CFG['hindsight_bank']}"
 
 
 def pointers(data: bytes) -> bytes:
@@ -51,9 +49,9 @@ def import_facts(archive: Path):
         for name in src.namelist():
             out.writestr(name, pointers(src.read(name)))
     with httpx.Client(timeout=600) as c:
-        r = c.post(f"{BANK}/transfer/import", params={"mode": "merge"}, files={"file": ("facts.zip", buf.getvalue())})
+        r = c.post(f"{FACT_BANK}/transfer/import", params={"mode": "merge"}, files={"file": ("facts.zip", buf.getvalue())})
         r.raise_for_status()
-        op = f"{BANK}/operations/{r.json()['operation_id']}"
+        op = f"{FACT_BANK}/operations/{r.json()['operation_id']}"
         while (st := c.get(op).json())["status"] in ("pending", "processing"):
             time.sleep(1)
         if st["status"] != "completed":

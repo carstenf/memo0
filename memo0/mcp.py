@@ -19,7 +19,7 @@ from mcp.server.fastmcp import FastMCP, Image
 from mcp.server.transport_security import TransportSecuritySettings
 
 from . import docs as _docs
-from .config import CFG, HINDSIGHT_URL, PLAIN, TOKENS, WIKI
+from .config import CFG, FACT_BANK, PLAIN, TOKENS, WIKI
 from .keys import state, write_file
 
 MAX_PAGE_BYTES = 512 * 1024
@@ -182,7 +182,6 @@ def wiki_write(path: str, content: str, expected_version: str | None = None) -> 
 
 
 # --- Facts: Hindsight of this stack (Postgres in the vault) ---
-FACT_BANK = CFG["hindsight_bank"]
 
 
 @mcp.tool()
@@ -209,7 +208,7 @@ async def fact_retain(text: str, context: str | None = None) -> dict[str, Any]:
 
 
 async def _hs_req(method: str, path: str, body: dict | None = None, timeout: float = 120.0):
-    url = f"{HINDSIGHT_URL}/v1/default/banks/{FACT_BANK}{path}"
+    url = f"{FACT_BANK}{path}"
     try:
         async with httpx.AsyncClient(timeout=timeout) as c:
             r = await c.request(method, url, json=body)

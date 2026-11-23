@@ -13,3 +13,4 @@ TOKENS = PLAIN / "config" / "tokens.json"
 LLM_KEY = PLAIN / "config" / "llm_key"           # OpenAI key for Hindsight, only inside the vault
 DOC_TYPES = tuple(CFG["doc_types"])
 HINDSIGHT_URL = "http://hindsight:8888"
+FACT_BANK = f"{HINDSIGHT_URL}/v1/default/banks/memo0"  # one Hindsight per instance, so one fixed bank
