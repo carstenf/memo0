@@ -7,8 +7,8 @@ M=$(echo "$U" | sed 's#^[a-z]*://[^/]*##')/wiki S=/data/plain/otter  # e.g. /mem
 export UWSGI_MOUNT="$M=otterwiki.server:app" UWSGI_MANAGE_SCRIPT_NAME=true \
   SESSION_COOKIE_PATH="$M/" SESSION_COOKIE_NAME=memo0_otter
 export OTTERWIKI_REPOSITORY=/data/plain/wiki REPOSITORY=/data/plain/wiki OTTERWIKI_SETTINGS=$S/settings.cfg \
-  SQLALCHEMY_DATABASE_URI=sqlite:///$S/db.sqlite SIDEBAR_CUSTOM_MENU="[{\"title\": \"Einstellungen\", \"link\": \"$U/settings\"},
-  {\"title\": \"Dokumente\", \"link\": \"$U/docs\"}]"
+  SQLALCHEMY_DATABASE_URI=sqlite:///$S/db.sqlite SIDEBAR_CUSTOM_MENU="[{\"title\": \"Einstellungen\", \"link\": \"$U/settings\", \"icon\": \"<i class='fas fa-cog'></i>\"},
+  {\"title\": \"Dokumente\", \"link\": \"$U/docs\", \"icon\": \"<i class='fas fa-file-pdf'></i>\"}]"
 case "$U" in https:*) export SESSION_COOKIE_SECURE=true ;; esac
 trap 'kill -TERM $pid 2>/dev/null; wait $pid; exit 0' TERM INT
 while true; do
