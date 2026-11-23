@@ -23,7 +23,7 @@ import uvicorn
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.background import BackgroundTask
-from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
+from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from . import docs, keys, todos  # noqa: F401 (todos registers the todo tools)
@@ -43,9 +43,9 @@ CSS = ("body{font:17px/1.5 -apple-system,sans-serif;max-width:760px;margin:0 aut
        "input,button{font:inherit;padding:8px;margin:4px 0}a{color:#2f5d50}pre{white-space:pre-wrap}")
 
 
-def page(body: str, status: int = 200) -> HTMLResponse:
+def page(body: str, status: int = 200, head: str = "") -> HTMLResponse:
     title = html.escape(f"memo0 {CFG['name']}")
-    return HTMLResponse(f"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
+    return HTMLResponse(f"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>{head}"
                         f"<title>{title}</title><style>{CSS}</style><h1>{title}</h1>{body}", status,
                         headers={"content-security-policy": CSP, "cache-control": "no-store"})
 
@@ -78,6 +78,11 @@ def refuse(request: Request, as_json: bool = False) -> Response | None:
     if as_json:
         return JSONResponse({"error": err, **({"unlock_url": CFG["public_url"]} if code == 503 else {})}, code)
     return page(f"<p>{err.capitalize()}.</p><p><a href='{html.escape(CFG['public_url'])}'>Unlock</a></p>", code)
+
+
+def unlocked_page() -> HTMLResponse:
+    return page(f"<p>Unlocked.</p><p><a href={P}/wiki/>Continue</a></p>",
+                head=f"<meta http-equiv=refresh content='0;url={P}/wiki/'>")
 
 
 def with_session(resp: Response) -> Response:
@@ -116,7 +121,16 @@ async def home(request: Request):
         return page("<p>First run: choose the passphrase.</p>"
                     + form("/setup", "new_passphrase", "Set passphrase", KEY_FIELD))
     if vault_unlocked() and authed(request):
-        return page(f"<p>Unlocked.</p><p><a href={P}/wiki/>Wiki</a> · <a href={P}/docs>Dokumente</a></p>"
+        return RedirectResponse(f"{P}/wiki/", 303)  # start on the wiki; settings at /settings
+    return page(("<p>Unlocked - log in.</p>" if vault_unlocked() else "<p>Locked.</p>")
+                + form("/unlock", "passphrase", "Unlock")
+                + ("<p><button id=pkunlock>Unlock with passkey</button></p>" if keys.passkeys() else "") + PASSKEY_MSG)
+
+
+async def settings(request: Request):
+    if r := refuse(request):
+        return r
+    return page(f"<p>Unlocked.</p><p><a href={P}/wiki/>Wiki</a> · <a href={P}/docs>Dokumente</a></p>"
                     f"<form method=post action={P}/upload enctype=multipart/form-data><input type=file name=file "
                     "accept=application/pdf required><input name=title placeholder=Title required>"
                     f"<input name=type placeholder='{'|'.join(CFG['doc_types'])}' required>"
@@ -125,9 +139,6 @@ async def home(request: Request):
                     "<button>Upload PDF</button></form>" + CRED_FORM
                     + "<p><input type=password id=pkpass placeholder=Passphrase><button id=pkreg>Register passkey"
                     f"</button></p><form method=post action={P}/lock><button>Lock</button></form>" + PASSKEY_MSG)
-    return page(("<p>Unlocked - log in.</p>" if vault_unlocked() else "<p>Locked.</p>")
-                + form("/unlock", "passphrase", "Unlock")
-                + ("<p><button id=pkunlock>Unlock with passkey</button></p>" if keys.passkeys() else "") + PASSKEY_MSG)
 
 
 async def setup(request: Request):
@@ -150,7 +161,7 @@ async def setup(request: Request):
         print(f"setup failed: {type(e).__name__}: {e}", flush=True)
         await vault_cmd("wipe")
         return page("<p>Setup failed; nothing was kept. Try again.</p>", 500)
-    return with_session(page(f"<p>Unlocked.</p><p><a href={P}/>Continue</a></p>"))
+    return with_session(unlocked_page())
 
 
 async def unlock(request: Request):
@@ -160,7 +171,7 @@ async def unlock(request: Request):
         return page("<p>Wrong passphrase.</p>" + form("/unlock", "passphrase", "Unlock"), 403)
     if not vault_unlocked() and await vault_cmd("unlock", pw) != "unlocked":
         return page("<p>Unlock failed.</p>", 500)
-    return with_session(page(f"<p>Unlocked.</p><p><a href={P}/>Continue</a></p>"))
+    return with_session(unlocked_page())
 
 
 async def passkey_info(request: Request):
@@ -198,7 +209,7 @@ async def llm_key(request: Request):
     if r := refuse(request):
         return r
     await anyio.to_thread.run_sync(save_llm_key, (await request.form()).get("llm_key", ""))
-    return page(f"<p>Key saved; Hindsight restarts with it.</p><p><a href={P}/>Continue</a></p>")
+    return page(f"<p>Key saved; Hindsight restarts with it.</p><p><a href={P}/settings>Continue</a></p>")
 
 
 async def claude_login(request: Request):
@@ -218,8 +229,8 @@ async def claude_code(request: Request):
         return r
     code = "".join((await request.form()).get("code", "").split())
     r = await anyio.to_thread.run_sync(keys.command, "code", code, 70, "cc_cmd", "cc_reply")
-    return page(f"<p>Login saved; Hindsight restarts with it.</p><p><a href={P}/>Continue</a></p>" if r == "ok"
-                else f"<p>Login failed ({html.escape(r)}); start again.</p><p><a href={P}/>Back</a></p>",
+    return page(f"<p>Login saved; Hindsight restarts with it.</p><p><a href={P}/settings>Continue</a></p>" if r == "ok"
+                else f"<p>Login failed ({html.escape(r)}); start again.</p><p><a href={P}/settings>Back</a></p>",
                 200 if r == "ok" else 400)
 
 
@@ -248,6 +259,8 @@ async def wiki(request: Request):
         return r
     path = request.url.path  # /wiki/... (Caddy stripped the prefix); Otter is mounted at P/wiki
     rel = path.removeprefix("/wiki/")
+    if not rel and request.method == "GET":  # start page: Otter's page index (the wiki has no root page)
+        return RedirectResponse(f"{P}/wiki/-/index", 303)
     if m := re.fullmatch(r"(.+)/edit(/[^/]+)?", rel):  # Otter's editor (views.py:559-560)
         write_file(lock_file(m[1]), b"")
     if request.method == "GET" and request.headers.get("referer", "").split("?")[0].endswith(path + "/edit"):
@@ -273,6 +286,8 @@ async def wiki(request: Request):
         return resp
     # Otter writes some links as href="/<page>" without its mount (menutree.html:18-30, wiki.py:552): add it
     body = re.sub(rb'href="/(?!' + re.escape(MOUNT[1:]) + rb'/)', b'href="' + MOUNT + b'/', await up.aread())
+    # relative links to wiki files ('x.md', 'x.md#a'): Otter's page URL has no .md
+    body = re.sub(rb'href="(?![a-z][a-z0-9+.-]*:|/|#)([^"]*?)\.md(#[^"]*)?"', rb'href="\1\2"', body)
     await up.aclose()
     resp = Response(body, up.status_code)
     resp.raw_headers = [h for h in hdrs if h[0] != b"content-length"] + [(b"content-length", str(len(body)).encode())]
@@ -285,7 +300,7 @@ def documents_page(rows: list[dict]) -> str:
         state = "" if d["status"] == "active" else " (replaced)"
         return (f"<tr><td><a href='{P}/docs/{html.escape(d['doc_id'])}'>{html.escape(d['title'])}</a>{state}</td>"
                 f"<td>{html.escape(date)}</td><td>{d['pages']} p.</td><td>{html.escape(d['type'])}</td></tr>")
-    return (f"<p><a href={P}/>memo0</a> / <a href={P}/wiki/>Wiki</a></p><table>"
+    return (f"<p><a href={P}/wiki/>Wiki</a> · <a href={P}/settings>Einstellungen</a></p><table>"
             + "".join(map(row, rows)) + "</table>")
 
 
@@ -331,7 +346,7 @@ def track(app):
 
 
 web = Starlette(routes=[
-    Route("/", home), Route("/setup", setup, methods=["POST"]), Route("/unlock", unlock, methods=["POST"]),
+    Route("/", home), Route("/settings", settings), Route("/setup", setup, methods=["POST"]), Route("/unlock", unlock, methods=["POST"]),
     Route("/lock", lock, methods=["POST"]), Route("/status", status),
     Route("/wiki/{path:path}", wiki, methods=["GET", "POST"]), Route("/docs", documents),
     Route("/docs/{doc_id}", documents),

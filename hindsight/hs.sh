@@ -9,7 +9,10 @@ while true; do
   until [ "$(cat /ctl/state 2>/dev/null)" = unlocked ] && [ "$(cat /ctl/pg 2>/dev/null)" = running ] \
     && grep -q " /data/plain fuse.gocryptfs " /proc/mounts && [ -s $K ]; do sleep 1; done
   key=$(cat $K)
-  HINDSIGHT_API_LLM_API_KEY=$key HOME=/home/hindsight \
+  # listen only on the `back` address: the source address towards mcp (the only network both share)
+  ip=$(/app/api/.venv/bin/python3 -c 'import socket as s; u = s.socket(2, 2); u.connect((s.gethostbyname("mcp"), 9))
+print(u.getsockname()[0])') || { sleep 1; continue; }
+  HINDSIGHT_API_HOST=$ip HINDSIGHT_API_LLM_API_KEY=$key HOME=/home/hindsight \
     setpriv --reuid=hindsight --regid=hindsight --init-groups /app/start-all.sh & pid=$!
   # stop on lock, on exit, or when a new key was saved
   while [ "$(cat /ctl/state)" = unlocked ] && kill -0 $pid 2>/dev/null && [ "$(cat $K 2>/dev/null)" = "$key" ]; do sleep 1; done

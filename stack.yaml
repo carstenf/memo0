@@ -22,6 +22,7 @@ services:
 
   pg:
     build: pg
+    networks: [back]
     restart: always
     init: true
     environment: {POSTGRES_USER: hindsight, POSTGRES_DB: hindsight, POSTGRES_HOST_AUTH_METHOD: trust}
@@ -29,6 +30,7 @@ services:
 
   hindsight:
     build: hindsight
+    networks: [back, egress]
     restart: always
     init: true
     user: root
@@ -45,11 +47,13 @@ services:
 
   embed:                                        # bge-m3 for document search; holds no data
     build: embed
+    networks: [back]
     restart: always
     init: true
 
   otter:                                        # wiki web view; no host port: reached only through mcp's web
     image: redimp/otterwiki:2.20.6-slim@sha256:967de9e2fb556be8abe3a1f7da9c7f3a71a48fadadb00036287746e505cb9208
+    networks: [back]
     restart: always
     init: true
     user: "999:999"
@@ -61,7 +65,8 @@ services:
       COMMIT_MESSAGE: OPTIONAL
       RETAIN_PAGE_NAME_CASE: "true"
       LOG_LEVEL: WARNING
-      HOME_PAGE: todos/offen                    # start page (a /-/ special page would redirect without the prefix)
+      SIDEBAR_MENUTREE_FOCUS: "OFF"              # whole tree, not only the current subtree (default SUBTREE)
+      SIDEBAR_MENUTREE_MAXDEPTH: "2"             # top folders + one level
     volumes:
       - *data
       - ctl:/ctl
@@ -70,6 +75,7 @@ services:
 
   mcp:
     build: .
+    networks: [default, back]
     restart: always
     init: true
     environment: {MEMO0_VAULT: /data/plain}
@@ -79,6 +85,15 @@ services:
       - ctl:/ctl
       - {type: bind, source: "${MEMO0_CONFIG:-./memo0.toml}", target: /etc/memo0.toml, read_only: true}
       - {type: bind, source: "${inbox_dir}", target: /inbox, bind: {create_host_path: false}}  # owner creates it (README)
+
+# Services that serve plaintext without auth (pg, hindsight, embed, otter) sit on `back`: internal, and its bridge has
+# no host address, so neither host processes nor other containers can reach them. Only mcp (own auth) is on `default`
+# with published ports. Hindsight needs the internet for its LLM: `egress`, where it does not listen (hs.sh).
+networks:
+  back:
+    internal: true
+    driver_opts: {com.docker.network.bridge.inhibit_ipv4: "true"}
+  egress: {}
 
 volumes:
   ctl: {}

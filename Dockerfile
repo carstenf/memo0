@@ -5,7 +5,8 @@ ENV TESSDATA_PREFIX=/usr/share/tesseract-ocr/5/tessdata PYTHONUNBUFFERED=1 PIP_R
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir --no-deps --retries 10 --timeout 60 -r requirements.txt
+RUN pip install --no-cache-dir --retries 10 --timeout 60 setuptools==84.2.1  # builds memo0 below; pinned, cached layer
 COPY pyproject.toml .
 COPY memo0 memo0
-RUN pip install --no-cache-dir --no-deps .
+RUN pip install --no-cache-dir --no-deps --no-build-isolation .  # no PyPI fetch at each code change
 CMD ["memo0"]

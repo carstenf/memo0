@@ -226,7 +226,7 @@ async def _hs_req(method: str, path: str, body: dict | None = None, timeout: flo
     except httpx.HTTPError as e:
         if not (LLM_KEY.exists() and LLM_KEY.stat().st_size):  # Hindsight starts only once a credential is saved
             how = ('presses "Claude Code login (facts)"' if CFG["llm_provider"] == "claude-code" else "saves the OpenAI key")
-            raise RuntimeError(f"fact store not set up: no LLM credential yet - the owner opens {CFG['public_url']}, "
+            raise RuntimeError(f"fact store not set up: no LLM credential yet - the owner opens {CFG['public_url'].rstrip('/')}/settings, "
                                f"unlocks and {how}") from None
         raise RuntimeError(f"fact store unavailable ({type(e).__name__})") from None
     if r.status_code == 404:
