@@ -28,10 +28,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_POST(self):
-        try:
-            texts = [str(t)[:8000] for t in json.loads(self.rfile.read(int(self.headers["content-length"])))["texts"]]
-        except (ValueError, KeyError, TypeError):
-            return self.reply(400, {"error": "bad request"})
+        texts = json.loads(self.rfile.read(int(self.headers["content-length"])))["texts"]  # only caller: docs.embed
         with LOCK:
             vecs = MODEL.encode(texts, batch_size=8, normalize_embeddings=True, convert_to_numpy=True)
         self.reply(200, {"vectors": vecs.astype("float32").tolist()})

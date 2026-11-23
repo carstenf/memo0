@@ -8,6 +8,7 @@ import base64
 import json
 import os
 import time
+from pathlib import Path
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
@@ -41,21 +42,27 @@ def _open(kek: bytes, w: dict) -> str | None:
         return None
 
 
-def _save(data: dict):
-    tmp = KEYS.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data))
-    os.replace(tmp, KEYS)
+def write_file(full: Path, data: bytes):
+    """Atomic write (tmp + rename), mode 0600; used for keys.json, the token file, the LLM key and wiki pages."""
+    full.parent.mkdir(parents=True, exist_ok=True)
+    tmp = full.with_name(f".{full.name}.tmp")
+    tmp.touch(mode=0o600)
+    tmp.write_bytes(data)
+    os.replace(tmp, full)
+
+
+def save(data: dict):
+    write_file(KEYS, json.dumps(data).encode())
 
 
 def _wraps(kind: str) -> list[dict]:
     return [w for w in json.loads(KEYS.read_text())["wraps"] if w["kind"] == kind]
 
 
-def create(passphrase: str) -> str:
-    """First run: new vault password, wrapped under the passphrase into keys.json."""
+def create(passphrase: str) -> tuple[str, dict]:
+    """First run: new vault password and its keys.json content (wrapped under the passphrase); setup saves it last."""
     pw, w = b64(os.urandom(32)), {"kind": "passphrase", "salt": b64(os.urandom(16)), "n": N, "r": R, "p": P}
-    _save({"prf_salt": b64(os.urandom(32)), "wraps": [_seal(_kek(passphrase, w), pw, **w)]})
-    return pw
+    return pw, {"prf_salt": b64(os.urandom(32)), "wraps": [_seal(_kek(passphrase, w), pw, **w)]}
 
 
 def unwrap(passphrase: str) -> str | None:
@@ -78,7 +85,7 @@ def add_passkey(passphrase: str, cred: str, prf: bytes) -> bool:
     data = json.loads(KEYS.read_text())
     data["wraps"] = [w for w in data["wraps"] if w.get("cred") != cred] + [_seal(_prf_kek(prf), pw, kind="passkey",
                                                                                   cred=cred)]
-    _save(data)
+    save(data)
     return True
 
 

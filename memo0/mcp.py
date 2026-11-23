@@ -1,13 +1,12 @@
 """memo0 MCP: fact_* (Hindsight), wiki_* (git in the vault), docs_* (document index in the vault).
 
 Auth: bearer token -> SHA-256 lookup in <vault>/config/tokens.json (scopes per client). Locked vault: HTTP 503
-{"error": "locked", "unlock_url": public_url}. Audit: one JSON line per call to stdout - never content.
+{"error": "locked", "unlock_url": public_url}. No per-call log (paths and ids would land in the host's docker logs).
 """
 import contextvars
 import hashlib
 import hmac
 import json
-import os
 import re
 import subprocess
 import time
@@ -21,18 +20,13 @@ from mcp.server.transport_security import TransportSecuritySettings
 
 from . import docs as _docs
 from .config import CFG, HINDSIGHT_URL, PLAIN, TOKENS, WIKI
-from .keys import state
+from .keys import state, write_file
 
 MAX_PAGE_BYTES = 512 * 1024
 LAST_ACTIVITY = [time.time()]  # MCP and web requests (not /status) push the idle lock back
 
 _client = contextvars.ContextVar("client", default=None)
 _scopes = contextvars.ContextVar("scopes", default=frozenset())
-
-
-def audit(event: str, **fields):
-    rec = {"ts": round(time.time(), 3), "event": event, "client": _client.get(), **fields}
-    print(json.dumps(rec, ensure_ascii=False), flush=True)
 
 
 def vault_unlocked() -> bool:
@@ -54,7 +48,6 @@ def lookup_token(token: str):
 
 def require(scope: str):
     if scope not in _scopes.get():
-        audit("denied", scope=scope)
         raise PermissionError(f"missing scope {scope}")
 
 
@@ -74,13 +67,6 @@ def commit(msg: str, *paths: str):
     git("add", "-A", "--", *paths)
     git("-c", f"user.name={client}", "-c", f"user.email={client}@memo0", "commit", "-q", "--allow-empty",
         "-m", f"{msg} ({client})")
-
-
-def write_page(full: Path, data: bytes):
-    full.parent.mkdir(parents=True, exist_ok=True)
-    tmp = full.with_name(f".{full.name}.tmp")
-    tmp.write_bytes(data)
-    os.replace(tmp, full)
 
 
 def safe_path(rel: str) -> Path:
@@ -135,7 +121,6 @@ def wiki_list(prefix: str = "") -> list[str]:
         for p in root.rglob("*.md")
         if ".git" not in p.relative_to(root).parts
     )
-    audit("wiki_list", prefix=prefix)
     return [p for p in pages if p.startswith(prefix)]
 
 
@@ -144,7 +129,6 @@ def wiki_read(path: str) -> dict[str, Any]:
     """Read a page. Returns content and version (pass version to wiki_write)."""
     require("wiki:r")
     full = safe_path(path)
-    audit("wiki_read", path=path)
     if not full.is_file():
         return {"path": path, "exists": False}
     data = full.read_bytes()
@@ -168,9 +152,7 @@ def wiki_search(query: str, limit: int = 20) -> list[dict]:
             if q in line.lower():
                 hits.append({"path": str(rel), "line": n, "text": line[:300]})
                 if len(hits) >= max(1, min(limit, 100)):
-                    audit("wiki_search", hits=len(hits))
                     return hits
-    audit("wiki_search", hits=len(hits))
     return hits
 
 
@@ -189,15 +171,12 @@ def wiki_write(path: str, content: str, expected_version: str | None = None) -> 
     if full.exists():
         current = blob_version(full.read_bytes())
         if expected_version != current:
-            audit("wiki_write_conflict", path=path)
             return {"ok": False, "conflict": True, "current_version": current,
                     "hint": "read the page again and merge"}
     elif expected_version is not None:
-        audit("wiki_write_conflict", path=path)
         return {"ok": False, "conflict": True, "current_version": None, "hint": "page does not exist"}
-    write_page(full, data)
+    write_file(full, data)
     commit(f"wiki_write {path}", path)
-    audit("wiki_write", path=path)
     return {"ok": True, "path": path, "version": blob_version(data)}
 
 
@@ -225,7 +204,6 @@ async def fact_retain(text: str, context: str | None = None) -> dict[str, Any]:
         item["metadata"] = {"links": " | ".join(links)}
         item["entities"] = [{"text": l} for l in links]
     res = await _hs_req("POST", "/memories", {"async": False, "items": [item]})
-    audit("fact_retain", chars=len(text), links=len(links))
     return {"ok": True, "links_kept": links, "result": res}
 
 
@@ -267,7 +245,6 @@ async def fact_forget(fact_id: str, reason: str | None = None, undo: bool = Fals
     await _get_curatable(fact_id)
     body = {"state": "valid"} if undo else {"state": "invalidated", "reason": (reason or "")[:500] or None}
     res = await _hs_req("PATCH", f"/memories/{fact_id}", body)
-    audit("fact_forget", undo=undo)
     return {"ok": True, "id": fact_id, "state": res.get("state")}
 
 
@@ -285,7 +262,6 @@ async def fact_edit(fact_id: str, text: str) -> dict[str, Any]:
     ents = [e for e in (mem.get("entities") or []) if not _LINK_RE.fullmatch(e)]
     body = {"text": text, "entities": links + [e for e in ents if e not in links]}
     res = await _hs_req("PATCH", f"/memories/{fact_id}", body)
-    audit("fact_edit", chars=len(text), links=len(links))
     return {"ok": True, "id": fact_id, "text": res.get("text", text), "links_kept": links}
 
 
@@ -366,8 +342,6 @@ async def fact_recall(query: str, budget: str = "low", max_facts: int = 15,
     reply size - raise them only if the first answer is insufficient. verbose=True adds entities/scores.
     """
     require("facts:r")
-    if budget not in ("low", "mid", "high"):
-        raise ValueError("budget must be low, mid or high")
     max_facts = max(1, min(int(max_facts), 50))
     max_tokens = max(256, min(int(max_tokens), 8192))
     try:
@@ -385,7 +359,6 @@ async def fact_recall(query: str, budget: str = "low", max_facts: int = 15,
             f["mentioned_at"] = f["mentioned_at"][:10]
         facts.append(f)
     # Top-level entities, chunks, trace and source_facts duplicate or pad the facts - not returned.
-    audit("fact_recall", hits=total, returned=len(facts))
     out = {"results": facts}
     if total > len(facts):
         out["more"] = f"{total - len(facts)} further facts omitted; raise max_facts or refine the query"
@@ -403,7 +376,6 @@ async def docs_list(type: str | None = None, status: str | None = None,
     """
     require("docs:r")
     res = await anyio.to_thread.run_sync(lambda: _docs.list_docs(type, status, title_contains))
-    audit("docs_list", n=len(res))
     return res
 
 
@@ -418,7 +390,6 @@ async def docs_search(query: str, k: int = 5, include_replaced: bool = False,
     if not query.strip():
         raise ValueError("empty query")
     res = await anyio.to_thread.run_sync(lambda: _docs.search(query, k, include_replaced, type))
-    audit("docs_search", hits=len(res))
     return res
 
 
@@ -427,7 +398,6 @@ async def docs_read(doc_id: str, pages: str) -> dict[str, Any]:
     """Read full text of pages of a document, e.g. pages="3" or "2-4" (max 10 pages)."""
     require("docs:r")
     res = await anyio.to_thread.run_sync(lambda: _docs.read_pages(doc_id, pages))
-    audit("docs_read", doc_id=doc_id, pages=pages)
     return res
 
 
@@ -436,7 +406,6 @@ async def docs_page_image(doc_id: str, page: int) -> Image:
     """Image (PNG) of one page of the original document, e.g. to look at tables, graphics or signatures."""
     require("docs:r")
     png = await anyio.to_thread.run_sync(lambda: _docs.page_image(doc_id, page))
-    audit("docs_page_image", doc_id=doc_id, page=page)
     return Image(data=png, format="png")
 
 
@@ -451,7 +420,6 @@ async def docs_set_meta(doc_id: str, title: str | None = None, type: str | None 
     require("docs:w")
     res = await anyio.to_thread.run_sync(lambda: _docs.set_meta(
         doc_id, replaces, title=title, type=type, valid_from=valid_from, valid_to=valid_to, note=note))
-    audit("docs_set_meta", doc_id=doc_id)
     return res
 
 
@@ -467,7 +435,6 @@ async def docs_ingest_inbox(filename: str, title: str, type: str, valid_from: st
     require("docs:w")
     res = await anyio.to_thread.run_sync(lambda: _docs.ingest_inbox(
         filename, title, type, valid_from, valid_to, replaces, note))
-    audit("docs_ingest", doc_id=res["doc_id"], source="inbox")
     return res
 
 
@@ -489,7 +456,6 @@ async def docs_remove(doc_id: str) -> dict[str, Any]:
         res["facts"] = f"not checked ({e}); recall {link} later"
     res["backups"] = ("memo0 keeps no backups; host backups of the vault ciphertext (data_dir) still hold the "
                       "document until they rotate out")
-    audit("docs_remove", doc_id=doc_id)
     return res
 
 
@@ -504,14 +470,11 @@ def auth_wrapper(app):
     async def wrapped(scope, receive, send):
         if scope["type"] != "http":
             return await app(scope, receive, send)
-        if scope.get("path", "").rstrip("/") != "/mcp":
-            return await send_json(send, 404, {"error": "not found"})
         if not vault_unlocked():
             return await send_json(send, 503, {"error": "locked", "unlock_url": CFG["public_url"]})
         auth = dict(scope.get("headers") or []).get(b"authorization", b"").decode("latin-1")
         found = lookup_token(auth[7:].strip()) if auth[:7].lower() == "bearer " else None
         if not found:
-            audit("unauthorized")
             return await send_json(send, 401, {"error": "unauthorized"},
                                    [(b"www-authenticate", b'Bearer realm="memo0"')])
         LAST_ACTIVITY[0] = time.time()

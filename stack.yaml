@@ -38,6 +38,7 @@ services:
       HINDSIGHT_API_LLM_MODEL: ${llm_model:?set llm_model in memo0.toml}
       HINDSIGHT_API_LOG_LEVEL: warning          # info would log recall query text
       HINDSIGHT_API_SKIP_LLM_VERIFICATION: "true"  # start (and restart) without waiting on the LLM API
+      CLAUDE_CODE_SKIP_PROMPT_HISTORY: "1"         # claude-code provider: no session transcripts (fact text) in /tmp
       HINDSIGHT_ENABLE_CP: "false"
       HF_HUB_OFFLINE: "1"
     volumes: [*data, "ctl:/ctl"]

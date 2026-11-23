@@ -1,6 +1,6 @@
 FROM python:3.12.12-slim-bookworm
 RUN apt-get update && apt-get install -y --no-install-recommends git tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* && git config --system safe.directory '*'  # vault files belong to uid 999
 ENV TESSDATA_PREFIX=/usr/share/tesseract-ocr/5/tessdata PYTHONUNBUFFERED=1 PIP_ROOT_USER_ACTION=ignore
 WORKDIR /app
 COPY requirements.txt .

@@ -1,7 +1,7 @@
-# Manual checks (Carsten, iPhone)
+# Manual checks (owner, iPhone)
 
 ## A12 - passkey (PRF) unlock
-Needs: the test instance behind Caddy TLS (passkeys need https; host step for Carsten), iPhone with iOS 18 or
+Needs: the test instance behind Caddy TLS (passkeys need https; host step for the owner), iPhone with iOS 18 or
 later, iCloud Keychain on. Steps (also in `test_a12_passkey_prf_unlock`):
 1. Safari: open the test instance URL. Enter the passphrase, tap "Unlock". The page shows "Unlocked.", then
    "Continue" -> the unlocked page.

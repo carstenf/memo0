@@ -4,7 +4,7 @@ its index line. Every call is one wiki commit.
 """
 from typing import Any
 
-from .mcp import WIKI, audit, commit, mcp, require, safe_path, write_page
+from .mcp import WIKI, commit, mcp, require, safe_path, write_file
 
 INDEX = "todos/offen.md"
 
@@ -32,7 +32,7 @@ def set_index(project: str, n: int):
         lines[i] = new
     else:
         del lines[i]
-    write_page(full, ("\n".join(lines) + "\n").encode())
+    write_file(full, ("\n".join(lines) + "\n").encode())
 
 
 @mcp.tool()
@@ -41,7 +41,6 @@ def todo_list(project: str | None = None) -> list[dict[str, Any]]:
     require("wiki:r")
     pages = [page_of(project)] if project else sorted(
         f"todos/{p.name}" for p in (WIKI / "todos").glob("*.md") if p.name != "offen.md")
-    audit("todo_list")
     return [{"project": rel[6:-3], "page": rel, "items": open_items((WIKI / rel).read_text())}
             for rel in pages if (WIKI / rel).is_file()]
 
@@ -59,11 +58,10 @@ def todo_add(project: str, item: str, context: str | None = None) -> dict[str, A
     full = WIKI / rel
     text = full.read_text() if full.is_file() else f"# {project}\n\n" + (f"{context.strip()}\n\n" if context else "")
     text = (text if text.endswith("\n") else text + "\n") + f"- [ ] {item}\n"
-    write_page(full, text.encode())
+    write_file(full, text.encode())
     n = len(open_items(text))
     set_index(project, n)
     commit(f"todo_add {project}", rel, INDEX)
-    audit("todo_add")
     return {"ok": True, "page": rel, "open": n}
 
 
@@ -79,10 +77,9 @@ def todo_done(project: str, item: str) -> dict[str, Any]:
     lines.remove(target)
     n = len(open_items("\n".join(lines)))
     if n:
-        write_page(full, ("\n".join(lines) + "\n").encode())
+        write_file(full, ("\n".join(lines) + "\n").encode())
     else:
         full.unlink()
     set_index(project, n)
     commit(f"todo_done {project}", rel, INDEX)
-    audit("todo_done")
     return {"ok": True, "page": rel if n else None, "open": n}

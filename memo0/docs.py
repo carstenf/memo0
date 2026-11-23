@@ -157,31 +157,16 @@ def ingest_inbox(filename: str, title, doc_type, valid_from=None, valid_to=None,
     return {**res, "inbox": f"{filename} was deleted from the exchange folder; the plaintext now lies only in the vault"}
 
 
-class VectorCache:
-    """Chunk embeddings in RAM, reloaded when the chunk table changes."""
-    key, ids, mat = None, np.zeros(0, dtype=np.int64), np.zeros((0, DIM), dtype=np.float32)
-
-    @classmethod
-    def get(cls, conn):
-        key = tuple(conn.execute("SELECT count(*), coalesce(max(id),0) FROM chunks").fetchone())
-        if key != cls.key:
-            rows = conn.execute("SELECT id, emb FROM chunks ORDER BY id").fetchall()
-            cls.ids = np.array([r["id"] for r in rows], dtype=np.int64)
-            cls.mat = (np.vstack([np.frombuffer(r["emb"], dtype=np.float32) for r in rows])
-                       if rows else np.zeros((0, DIM), dtype=np.float32))
-            cls.key = key
-        return cls.ids, cls.mat
-
-
 def search(query: str, k: int = 5, include_replaced: bool = False, doc_type: str | None = None) -> list[dict]:
     k, ranks = max(1, min(int(k), 20)), {}
     words = re.findall(r"\w+", query)[:20]
     with db() as conn:
-        ids, mat = VectorCache.get(conn)
-        if len(ids):
+        rows = conn.execute("SELECT id, emb FROM chunks").fetchall()  # per query: a personal archive is small
+        if rows:
+            mat = np.frombuffer(b"".join(r["emb"] for r in rows), dtype=np.float32).reshape(-1, DIM)
             sims = mat @ embed([query])[0]
             for r, idx in enumerate(np.argsort(-sims)[:50]):
-                ranks[int(ids[idx])] = 1 / (60 + r)
+                ranks[rows[idx]["id"]] = 1 / (60 + r)
         if words:
             for r, row in enumerate(conn.execute(
                     "SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ? ORDER BY bm25(chunks_fts) LIMIT 50",
@@ -282,6 +267,7 @@ def remove(doc_id: str) -> dict:
         conn.execute("DELETE FROM documents WHERE doc_id=?", (doc_id,))
     (ORIG / f"{doc_id}.pdf").unlink(missing_ok=True)
     conn = sqlite3.connect(DB)
+    # FTS5 'delete' (trigger chunks_ad) only adds delete markers, the old tokens stay in its segments: rebuild them
     conn.execute("INSERT INTO chunks_fts(chunks_fts) VALUES ('rebuild')")
     conn.commit()
     conn.execute("VACUUM")  # no text of the removed document stays in free pages of docs.db

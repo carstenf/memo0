@@ -25,7 +25,7 @@ from starlette.routing import Route
 
 from . import docs, keys, todos  # noqa: F401 (todos registers the todo tools)
 from .config import CFG, HINDSIGHT_URL, KEYS, LLM_KEY, PLAIN, TOKENS, WIKI
-from .mcp import LAST_ACTIVITY, auth_wrapper, mcp, safe_path, vault_unlocked
+from .mcp import LAST_ACTIVITY, auth_wrapper, mcp, safe_path, vault_unlocked, write_file
 
 COOKIE = "memo0_session"
 SESSIONS: set[str] = set()
@@ -60,16 +60,21 @@ CRED_FORM = ("<form method=post action=/claude-login><button>Claude Code login (
 
 def save_llm_key(key: str):
     """Stored only inside the vault; Hindsight reads it from there while unlocked (restarts on change)."""
-    if not vault_unlocked():
-        raise RuntimeError("vault not mounted")
-    tmp = LLM_KEY.with_suffix(".tmp")
-    tmp.touch(mode=0o600)
-    tmp.write_text(key.strip())
-    tmp.replace(LLM_KEY)
+    write_file(LLM_KEY, key.strip().encode())
 
 
 def authed(request: Request) -> bool:
     return request.cookies.get(COOKIE) in SESSIONS
+
+
+def refuse(request: Request, as_json: bool = False) -> Response | None:
+    """Locked: 'locked' + unlock URL (lock also ends all sessions); unlocked without session: not logged in."""
+    if vault_unlocked() and authed(request):
+        return None
+    err, code = ("not logged in", 401) if vault_unlocked() else ("locked", 503)
+    if as_json:
+        return JSONResponse({"error": err, **({"unlock_url": CFG["public_url"]} if code == 503 else {})}, code)
+    return page(f"<p>{err.capitalize()}.</p><p><a href='{html.escape(CFG['public_url'])}'>Unlock</a></p>", code)
 
 
 def with_session(resp: Response) -> Response:
@@ -81,8 +86,6 @@ def with_session(resp: Response) -> Response:
 
 def ensure_layout():
     """Vault layout after each unlock: wiki git repo, token file, temp dir (uploads spool inside the vault)."""
-    if not vault_unlocked():
-        raise RuntimeError("vault not mounted")
     for d in (WIKI, TOKENS.parent, PLAIN / "tmp"):
         d.mkdir(parents=True, exist_ok=True)
     if not (WIKI / ".git").exists():
@@ -125,14 +128,25 @@ async def home(request: Request):
 
 
 async def setup(request: Request):
+    """All or nothing: keys.json is written last; on any failure the new vault is wiped, so setup can run again."""
     if KEYS.exists():
         return page("<p>Already set up.</p>", 409)
     f = await request.form()
-    pw = await anyio.to_thread.run_sync(keys.create, f.get("new_passphrase", ""))
-    if await vault_cmd("init", pw) != "unlocked":
-        return page("<p>Vault setup failed.</p>", 500)
-    if f.get("llm_key"):
-        await anyio.to_thread.run_sync(save_llm_key, f["llm_key"])
+    pw, wraps = await anyio.to_thread.run_sync(keys.create, f.get("new_passphrase", ""))
+    try:
+        r = await vault_cmd("init", pw)
+        if r == "exists":
+            return page("<p>The data dir holds a vault but no keys.json: restore keys.json from a backup "
+                        "(or delete the vault's cipher dir to start empty).</p>", 409)
+        if r != "unlocked":
+            raise RuntimeError(r)
+        if f.get("llm_key"):
+            await anyio.to_thread.run_sync(save_llm_key, f["llm_key"])
+        await anyio.to_thread.run_sync(keys.save, wraps)
+    except Exception as e:
+        print(f"setup failed: {type(e).__name__}: {e}", flush=True)
+        await vault_cmd("wipe")
+        return page("<p>Setup failed; nothing was kept. Try again.</p>", 500)
     return with_session(page("<p>Unlocked.</p><p><a href=/>Continue</a></p>"))
 
 
@@ -152,8 +166,8 @@ async def passkey_info(request: Request):
 
 async def passkey_register(request: Request):
     """After unlock: wrap the vault password (unwrapped with the passphrase again) under the passkey's PRF key."""
-    if not authed(request):
-        return JSONResponse({"error": "not logged in"}, 401)
+    if r := refuse(request, as_json=True):
+        return r
     b = await request.json()
     ok = await anyio.to_thread.run_sync(keys.add_passkey, b.get("passphrase", ""), b.get("cred", ""),
                                         base64.b64decode(b.get("prf", "")))
@@ -171,25 +185,23 @@ async def passkey_unlock(request: Request):
 
 
 async def lock(request: Request):
-    if not authed(request):
-        return page("<p>Not logged in.</p>", 401)
+    if r := refuse(request):
+        return r
     await vault_cmd("lock")
     return page("<p>Locked.</p>")
 
 
 async def llm_key(request: Request):
-    if not authed(request):
-        return page("<p>Not logged in.</p>", 401)
-    if not vault_unlocked():
-        return page("<p>Locked.</p>", 503)
+    if r := refuse(request):
+        return r
     await anyio.to_thread.run_sync(save_llm_key, (await request.form()).get("llm_key", ""))
     return page("<p>Key saved; Hindsight restarts with it.</p><p><a href=/>Continue</a></p>")
 
 
 async def claude_login(request: Request):
     """Step 1: start `claude setup-token` in the hindsight container and show its login URL."""
-    if not authed(request) or not vault_unlocked():
-        return page("<p>Not logged in or locked.</p>", 401)
+    if r := refuse(request):
+        return r
     url = await anyio.to_thread.run_sync(keys.command, "start", "", 40, "cc_cmd", "cc_reply")
     if not url.startswith("https://"):
         return page(f"<p>Claude Code login could not start ({html.escape(url)}).</p>", 500)
@@ -199,8 +211,8 @@ async def claude_login(request: Request):
 
 async def claude_code(request: Request):
     """Step 2: paste the code; the token goes straight into the vault and Hindsight restarts with it."""
-    if not authed(request) or not vault_unlocked():
-        return page("<p>Not logged in or locked.</p>", 401)
+    if r := refuse(request):
+        return r
     code = "".join((await request.form()).get("code", "").split())
     r = await anyio.to_thread.run_sync(keys.command, "code", code, 70, "cc_cmd", "cc_reply")
     return page("<p>Login saved; Hindsight restarts with it.</p><p><a href=/>Continue</a></p>" if r == "ok"
@@ -216,15 +228,12 @@ async def status(request: Request):
                 hs = "ready" if (await c.get(f"{HINDSIGHT_URL}/health")).status_code == 200 else "starting"
         except httpx.HTTPError:
             hs = "starting"
-    st = "unlocked" if vault_unlocked() else "locking" if keys.state() == "locking" else "locked"
-    return JSONResponse({"state": st, "hindsight": hs})
+    return JSONResponse({"state": "unlocked" if vault_unlocked() else "locked", "hindsight": hs})
 
 
 async def wiki(request: Request):
-    if not authed(request):
-        return page("<p>Not logged in.</p>", 401)
-    if not vault_unlocked():
-        return page("<p>Locked.</p>", 503)
+    if r := refuse(request):
+        return r
     path = request.path_params["path"]
     if not path or path.endswith("/"):
         pages = sorted(str(p.relative_to(WIKI)) for p in WIKI.rglob("*.md") if ".git" not in p.parts)
@@ -241,10 +250,8 @@ async def wiki(request: Request):
 
 
 async def upload(request: Request):
-    if not authed(request):
-        return JSONResponse({"error": "not logged in"}, 401)
-    if not vault_unlocked():
-        return JSONResponse({"error": "locked"}, 503)
+    if r := refuse(request, as_json=True):
+        return r
     f = await request.form(max_files=1, max_fields=10)
     file = f.get("file")
     if not hasattr(file, "read"):
@@ -259,7 +266,6 @@ async def upload(request: Request):
         return JSONResponse({"error": str(e)}, 400)
     finally:
         await f.close()
-    print(json.dumps({"ts": round(time.time(), 3), "event": "docs_ingest", "doc_id": res["doc_id"]}), flush=True)
     return JSONResponse(res)
 
 
@@ -285,7 +291,6 @@ async def idle_lock():
     while True:
         await asyncio.sleep(10)
         if vault_unlocked() and time.time() - LAST_ACTIVITY[0] > CFG["idle_minutes"] * 60:
-            print(json.dumps({"ts": round(time.time(), 3), "event": "idle_lock"}), flush=True)
             await vault_cmd("lock")
 
 

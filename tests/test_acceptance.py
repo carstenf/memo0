@@ -272,7 +272,7 @@ def test_a11_unlock_passphrase(inst):
 
 @pytest.mark.manual
 def test_a12_passkey_prf_unlock():
-    """Manual (Carsten, iPhone Safari), on the test instance behind Caddy TLS:
+    """Manual (owner, iPhone Safari), on the test instance behind Caddy TLS:
     1. Open the test instance URL, unlock with the passphrase.
     2. Tap "Register passkey", confirm with Face ID (iCloud Keychain).
     3. Tap "Lock"; the page shows the locked state.
@@ -364,7 +364,8 @@ def fake_memory1(root: Path, tag: str) -> dict:
     subprocess.run(["git", "add", "."], cwd=wiki, check=True)
     subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"], cwd=wiki, check=True)
     (docs / "originals").mkdir(parents=True)
-    db = sqlite3.connect(docs / "docs.db")
+    (docs / "index").mkdir()
+    db = sqlite3.connect(docs / "index" / "docs.db")
     db.executescript((Path(__file__).parent / "memory1_schema.sql").read_text())
     for i in range(2):
         doc_id, text = f"doc-{tag[-6:]}{i:04d}", f"Migrated document {i} {tag}"

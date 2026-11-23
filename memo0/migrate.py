@@ -1,10 +1,12 @@
 """memo0-migrate <src> [--dry-run]: one-time copy of a memory1 copy into this instance; <src> is only read.
 
-<src> (memory1 layout): wiki/ (git repo), docs/docs.db or docs/index/docs.db + docs/originals/, facts.zip
-(Hindsight transfer archive of memory1's bank). Pages and documents are copied as they are (incl. chunk vectors:
-same bge-m3 model); facts go in through Hindsight's /transfer/import (merge, no LLM; keeps types, dates, entities).
+<src> (memory1 layout): wiki/ (git repo), docs/index/docs.db + docs/originals/, facts.zip (Hindsight transfer
+archive of memory1's bank). Pages and documents are copied as they are (incl. chunk vectors: same bge-m3 model;
+doc ids stay the same); facts go in through Hindsight's /transfer/import (merge, no LLM; keeps types, dates,
+entities). memory1:// pointers in pages and facts become memo0:// (same doc/<id> and wiki/<path> form).
 Prints {"pages": n, "docs": n, "facts": n}.
 """
+import io
 import json
 import shutil
 import sqlite3
@@ -17,9 +19,13 @@ import httpx
 
 from . import docs
 from .config import CFG, HINDSIGHT_URL, WIKI
-from .mcp import _client, commit, vault_unlocked, write_page
+from .mcp import _client, commit, vault_unlocked, write_file
 
 BANK = f"{HINDSIGHT_URL}/v1/default/banks/{CFG['hindsight_bank']}"
+
+
+def pointers(data: bytes) -> bytes:
+    return data.replace(b"memory1://", b"memo0://").replace(b"memory1:\\/\\/", b"memo0:\\/\\/")  # JSON may escape /
 
 
 def copy_docs(m1, rows, originals: Path):
@@ -40,8 +46,12 @@ def copy_docs(m1, rows, originals: Path):
 
 
 def import_facts(archive: Path):
-    with httpx.Client(timeout=600) as c, archive.open("rb") as f:
-        r = c.post(f"{BANK}/transfer/import", params={"mode": "merge"}, files={"file": ("facts.zip", f)})
+    buf = io.BytesIO()  # the rewritten archive stays in RAM: no plaintext copy outside the vault
+    with zipfile.ZipFile(archive) as src, zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as out:
+        for name in src.namelist():
+            out.writestr(name, pointers(src.read(name)))
+    with httpx.Client(timeout=600) as c:
+        r = c.post(f"{BANK}/transfer/import", params={"mode": "merge"}, files={"file": ("facts.zip", buf.getvalue())})
         r.raise_for_status()
         op = f"{BANK}/operations/{r.json()['operation_id']}"
         while (st := c.get(op).json())["status"] in ("pending", "processing"):
@@ -58,8 +68,7 @@ def main():
         sys.exit("vault is locked")
     pages = sorted(str(p.relative_to(src / "wiki")) for p in (src / "wiki").rglob("*.md")
                    if ".git" not in p.relative_to(src / "wiki").parts)
-    dbp = next(p for p in (src / "docs" / "docs.db", src / "docs" / "index" / "docs.db") if p.is_file())
-    m1 = sqlite3.connect(f"file:{dbp}?immutable=1", uri=True)
+    m1 = sqlite3.connect(f"file:{src / 'docs' / 'index' / 'docs.db'}?immutable=1", uri=True)
     m1.row_factory = sqlite3.Row
     rows = m1.execute("SELECT * FROM documents").fetchall()
     with zipfile.ZipFile(src / "facts.zip") as z:
@@ -67,7 +76,7 @@ def main():
     if not dry:
         _client.set("memo0-migrate")
         for rel in pages:
-            write_page(WIKI / rel, (src / "wiki" / rel).read_bytes())
+            write_file(WIKI / rel, pointers((src / "wiki" / rel).read_bytes()))
         commit("migrate wiki from memory1", *pages)
         copy_docs(m1, rows, src / "docs" / "originals")
         import_facts(src / "facts.zip")

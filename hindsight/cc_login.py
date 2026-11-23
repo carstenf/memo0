@@ -71,7 +71,9 @@ while True:
             stop(pid, fd)
         pid, fd = pty.fork()
         if pid == 0:
-            os.environ.update(HOME="/tmp/cc", TERM="xterm", COLUMNS="4000")
+            os.path.ismount("/data/plain") or os._exit(1)  # never write to the bare mount point
+            os.makedirs("/data/plain/tmp/cc", exist_ok=True)
+            os.environ.update(HOME="/data/plain/tmp/cc", TERM="xterm", COLUMNS="4000")  # CLI state only inside the vault
             os.execv(CLI, ["claude", "setup-token"])
         out = bytearray()
         reader = threading.Thread(target=drain, args=(fd, out), daemon=True)
