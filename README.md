@@ -14,9 +14,11 @@ Use the same `-p memo0-<name>` (and `MEMO0_CONFIG`) for every later `docker comp
 
 ## First run (Safari, `public_url`)
 
-- The first visit asks for the passphrase. The LLM key field is optional: without a key, docs, wiki and todos work,
-  but the fact tools answer `fact store unavailable` (Hindsight starts only once a key or Claude Code login is saved).
-  Save it later on the unlocked page (OpenAI key or Claude Code login, `llm_provider` in memo0.toml).
+- The first visit asks for the passphrase. Facts need an LLM for extraction, set by `llm_provider` in memo0.toml:
+  default `claude-code` with Sonnet (`llm_model = "claude-sonnet-5-5"`, a Claude Pro/Max login: press "Claude Code
+  login (facts)" on the unlocked page, sign in, copy the code, "Save login"), or `openai`
+  (`llm_model = "gpt-4o-mini"`, the OpenAI key field on the first page). Until the login or key is saved, docs,
+  wiki and todos work, but the fact tools answer `fact store unavailable` (Hindsight starts only then).
 - Passphrase: no length rule is enforced; use a long one. It cannot be changed. If the passphrase is lost and no
   passkey is registered, the vault cannot be opened again: the data is gone, backups included (they are ciphertext).
   `keys.json` in data_dir is needed as well; back it up with the ciphertext.
