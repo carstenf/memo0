@@ -58,7 +58,7 @@ services:
       - *data
       - ctl:/ctl
       - {type: bind, source: "${MEMO0_CONFIG:-./memo0.toml}", target: /etc/memo0.toml, read_only: true}
-      - {type: bind, source: "${inbox_dir}", target: /inbox, bind: {create_host_path: true}}
+      - {type: bind, source: "${inbox_dir}", target: /inbox, bind: {create_host_path: false}}  # owner creates it (README)
 
 volumes:
   ctl: {}

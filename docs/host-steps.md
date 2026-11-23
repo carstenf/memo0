@@ -26,7 +26,9 @@ reachable and keep plaintext off the host disk. Run them once per host or per in
 1. **Ports:** web_port and mcp_port from a production range in MASTER.md / PORTS.md (the 13xxx ports in the
    examples are dev/test ports). Bind to 127.0.0.1 (or the WireGuard address if Caddy runs on another host).
 2. **Directories:** `data_dir` (ciphertext + keys.json; created root-owned by compose) and `inbox_dir` (exchange
-   folder, writable by the owner). Neither may be inside another instance's dir.
+   folder, writable by the owner; compose does not create it, so it is never root-owned:
+   `install -d -m 2770 -o <owner> -g <group> <inbox_dir>`, e.g. group `austausch` on Lenovo1). Neither may be inside
+   another instance's dir.
 3. **Caddy route** (TLS; passkeys need https). Default: paths on an existing host (like /hindsight), no DNS.
    MCP and web get separate prefixes, because the MCP path needs OAuth and the web path must not have it:
 

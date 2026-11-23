@@ -6,6 +6,7 @@ Agent rules: `skill/SKILL.md`. Host setup for a real instance (swap, ports, Cadd
 ## Start
 
     cp config.example.toml /srv/memo0-<name>/memo0.toml          # edit name, data_dir, inbox_dir, ports, public_url
+    install -d -m 2770 -o <owner> -g <group> <inbox_dir>          # exchange folder, owned by you (compose does not create it)
     cd <repo root>
     MEMO0_CONFIG=/srv/memo0-<name>/memo0.toml docker compose -p memo0-<name> up -d --build
 
@@ -18,7 +19,8 @@ Use the same `-p memo0-<name>` (and `MEMO0_CONFIG`) for every later `docker comp
   default `claude-code` with Sonnet (`llm_model = "claude-sonnet-5-5"`, a Claude Pro/Max login: press "Claude Code
   login (facts)" on the unlocked page, sign in, copy the code, "Save login"), or `openai`
   (`llm_model = "gpt-4o-mini"`, the OpenAI key field on the first page). Until the login or key is saved, docs,
-  wiki and todos work, but the fact tools answer `fact store unavailable` (Hindsight starts only then).
+  wiki and todos work, but the fact tools answer `fact store not set up: no LLM credential yet - ...` with the
+  page and button to use (Hindsight starts only then).
 - Passphrase: no length rule is enforced; use a long one. It cannot be changed. If the passphrase is lost and no
   passkey is registered, the vault cannot be opened again: the data is gone, backups included (they are ciphertext).
   `keys.json` in data_dir is needed as well; back it up with the ciphertext.
@@ -46,7 +48,9 @@ the bridge the call fails with `memo0: HTTP 503: locked, unlock at <public_url>`
 
 ## Notes
 
-- Exchange folder (`inbox_dir`): the owner must be able to write there. memo0 runs as root in its container and
+- Exchange folder (`inbox_dir`): the owner must be able to write there, so it is created by the owner (command
+  above). compose does not create it: if it is missing, `up` stops with `bind source path does not exist: <inbox_dir>`.
+  memo0 runs as root in its container and
   deletes the source file after filing; no extra rights are needed unless the host maps root (e.g. root-squash NFS).
 - `docs_search` `score`: rank fusion (RRF, 1/(60+rank) summed over vector and keyword ranks), only for ordering,
   not a similarity; about 0.033 = top in both lists.

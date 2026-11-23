@@ -19,7 +19,7 @@ from mcp.server.fastmcp import FastMCP, Image
 from mcp.server.transport_security import TransportSecuritySettings
 
 from . import docs as _docs
-from .config import CFG, FACT_BANK, PLAIN, TOKENS, WIKI
+from .config import CFG, FACT_BANK, LLM_KEY, PLAIN, TOKENS, WIKI
 from .keys import state, write_file
 
 MAX_PAGE_BYTES = 512 * 1024
@@ -213,6 +213,10 @@ async def _hs_req(method: str, path: str, body: dict | None = None, timeout: flo
         async with httpx.AsyncClient(timeout=timeout) as c:
             r = await c.request(method, url, json=body)
     except httpx.HTTPError as e:
+        if not (LLM_KEY.exists() and LLM_KEY.stat().st_size):  # Hindsight starts only once a credential is saved
+            how = ('presses "Claude Code login (facts)"' if CFG["llm_provider"] == "claude-code" else "saves the OpenAI key")
+            raise RuntimeError(f"fact store not set up: no LLM credential yet - the owner opens {CFG['public_url']}, "
+                               f"unlocks and {how}") from None
         raise RuntimeError(f"fact store unavailable ({type(e).__name__})") from None
     if r.status_code == 404:
         raise ValueError("fact not found")

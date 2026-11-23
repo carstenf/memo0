@@ -82,7 +82,7 @@ Passwords, PINs, TANs, API keys, full account or card numbers - in any store. If
 | `locked` + `unlock_url` | vault is locked | give the owner the URL; no retry loop |
 | `missing scope …` | not permitted for this client | tell the owner; no workaround |
 | `conflict` (wiki) | page changed since read | read again, merge, write again |
-| `fact store unavailable` / `fact store error` | Hindsight down or its LLM login invalid | answer from wiki/docs and say so; the owner renews the key or Claude Code login on the unlocked page |
+| `fact store not set up` / `unavailable` / `error` | no LLM login yet, Hindsight down, or login invalid | answer from wiki/docs and say so; the owner saves or renews the login on the unlocked page (the reply names it) |
 | `already stored as …` | same PDF filed before | nothing to do |
 | `no file … in the exchange folder` | wrong filename or not yet dropped | ask the owner for the exact filename |
 | 401 | authentication failed | report as deployment problem; never send tokens yourself |
