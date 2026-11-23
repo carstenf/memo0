@@ -1,4 +1,4 @@
-"""memo0 acceptance cases A1-A18 + A3b (PRD v1 section 5), one test per case, in PRD order.
+"""memo0 acceptance cases A1-A20 + A3b (PRD v1 section 5), one test per case, in PRD order.
 
 Run: MEMO0_TESTDATA=<test vault root> .venv/bin/pytest tests -m "not manual"
 A10 checks for markers collected by the tests before it, so run the file in order.
@@ -8,6 +8,7 @@ import hashlib
 import http.server
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import threading
@@ -115,17 +116,24 @@ def test_a02_wiki_write_versions(unlocked):
     assert page["content"] == "two\n" and page["version"] == v2["version"]
 
 
-def test_a03_web_view_todos_offen_readonly(unlocked):
+def test_a03_otter_view_todos_offen(unlocked):
     inst, line = unlocked, uid("- a3 test line ")
     cur = inst.call("wiki_read", path="todos/offen.md")
     content = (cur.get("content") or "# Offen\n") + line + "\n"
     assert inst.call("wiki_write", path="todos/offen.md", content=content,
                      expected_version=cur.get("version"))["ok"] is True
-    r = inst.web.get("/wiki/todos/offen.md", auth=inst.auth())
+    r = inst.web.get("/wiki/todos/offen", auth=inst.auth())
     assert r.status_code == 200 and line[2:] in r.text  # rendered list item: text without "- "
-    assert "<textarea" not in r.text
-    assert inst.web.post("/wiki/todos/offen.md", auth=inst.auth(), data={"content": "x"}).status_code in (404, 405)
-    assert inst.web.get("/wiki/todos/offen.md").status_code == 401
+    r = inst.web.get("/wiki/todos/offen")
+    assert r.status_code == 401 and inst.cfg["public_url"] in r.text
+    cid = inst.compose("ps", "-q", "otter").stdout.strip()
+    assert cid and subprocess.run(["docker", "port", cid], capture_output=True, text=True).stdout.strip() == ""
+    assert not json.loads(inst.compose("config", "--format", "json").stdout)["services"]["otter"].get("ports")
+    inst.lock()
+    r = inst.web.get("/wiki/todos/offen", auth=inst.auth())
+    assert r.status_code == 503 and inst.cfg["public_url"] in r.text
+    assert inst.unlock().status_code == 200
+    inst.wait_ready()
 
 
 def test_a03b_todo_tools(unlocked):
@@ -430,6 +438,55 @@ def test_a17_restart_after_kill(unlocked, service, tool, args):
     inst.wait(lambda: restart_count(inst, service) == n + 1, 60)
     inst.wait(lambda: inst.rpc(tool, **args).json()["result"].get("isError") is False, 60 - (time.time() - t0))
     assert time.time() - t0 <= 60
+
+
+def test_a19_documents_list(unlocked):
+    inst, title = unlocked, mark(uid("A19-"))
+    pdf = text_pdf(["Liste eins.", "Liste zwei.", "Liste drei."])
+    upload_ok(inst, pdf, title=title, type="policy", valid_from="2026-03-01")
+    r = inst.web.get("/docs", auth=inst.auth())
+    assert r.status_code == 200
+    row = next(x for x in r.text.split("<tr") if title in x)
+    assert "2026-03-01" in row
+    assert re.search(r"\b3\b", re.sub(r"<[^>]*>", " ", row).replace(title, "").replace("2026-03-01", ""))
+    href = re.search(r"href=['\"]?([^'\" >]+)", row).group(1)
+    f = inst.web.get(href, auth=inst.auth())
+    assert f.status_code == 200 and f.content == pdf
+    assert f.headers["content-type"].startswith("application/pdf")
+    assert "attachment" not in f.headers.get("content-disposition", "")
+    assert inst.web.get("/docs").status_code == 401 and inst.web.get(href).status_code == 401
+    inst.lock()
+    assert inst.web.get("/docs", auth=inst.auth()).status_code == 503
+    assert inst.web.get(href, auth=inst.auth()).status_code == 503
+    assert inst.unlock().status_code == 200
+    inst.wait_ready()
+
+
+def test_a20_owner_edit_lock(unlocked):
+    inst, name, other = unlocked, f"tests/{uid('a20-')}", f"tests/{uid('a20b-')}.md"
+    path = name + ".md"
+    v = inst.call("wiki_write", path=path, content="agent text\n")["version"]
+    owner = httpx.Client(base_url=inst.cfg["public_url"], cookies={"memo0_session": inst.session}, timeout=60)
+
+    def open_editor() -> str:
+        r = owner.get(f"/wiki/{name}/edit")
+        assert r.status_code == 200, r.text
+        return re.search(r'name="csrf_token" value="([^"]+)"', r.text).group(1)
+
+    csrf, n = open_editor(), inst.wiki_commits()
+    refused = inst.rpc("wiki_write", path=path, content="agent again\n", expected_version=v)
+    assert "being edited by the owner" in refused.text
+    assert inst.wiki_commits() == n and inst.call("wiki_read", path=path)["content"] == "agent text\n"
+    assert inst.call("wiki_write", path=other, content="other page\n")["ok"] is True
+    r = owner.post(f"/wiki/{name}/save", data={"csrf_token": csrf, "content": "owner text\n", "commit": "a20"})
+    assert r.status_code < 400, r.text
+    page = inst.call("wiki_read", path=path)
+    assert page["content"] == "owner text\n"
+    v = inst.call("wiki_write", path=path, content="after save\n", expected_version=page["version"])["version"]
+    open_editor()
+    aged = inst.sh("mcp", 'cd "$MEMO0_VAULT/otter/locks" && ls | grep -c . && touch -d "@$(( $(date +%s) - 1860 ))" *')
+    assert int(aged.split()[0]) >= 1
+    assert inst.call("wiki_write", path=path, content="after expiry\n", expected_version=v)["ok"] is True
 
 
 @pytest.mark.slow

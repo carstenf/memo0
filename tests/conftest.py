@@ -2,13 +2,18 @@
 
 Contract the implementation must meet (all tests rely on it):
 - Stack: `docker compose -p memo0-<name> up -d --build` in the repo, config from $MEMO0_CONFIG
-  (default ./memo0.toml). Services `vault`, `pg`, `hindsight`, `mcp` (MCP + web), each `init: true`.
+  (default ./memo0.toml). Services `vault`, `pg`, `hindsight`, `mcp` (MCP + web), `otter`, each `init: true`.
 - Web (port web_port): GET / shows a form field `new_passphrase` (first run) or `passphrase`;
   POST /setup (new_passphrase), POST /unlock (passphrase) -> 200 unlocked / 403 locked;
   POST /lock; GET /status -> {"state": "locked|unlocked", "hindsight": "ready|..."}.
   /status does not count as activity for the idle lock.
-  Wiki view GET /wiki/<path>, upload POST /upload (multipart: file, title, type, valid_from,
-  valid_to, replaces, note); both need the session cookie memo0_session set by /setup or /unlock.
+  Upload POST /upload (multipart: file, title, type, valid_from, valid_to, replaces, note) and the
+  documents list GET /docs (one <tr> per document; its link opens the original PDF) need the session
+  cookie memo0_session set by /setup or /unlock.
+- Wiki view: service `otter` (An Otter Wiki, no host port), proxied by the web at /wiki/ with the same
+  session: page /wiki/<p> = wiki file <p>.md, editor GET /wiki/<p>/edit, save POST /wiki/<p>/save
+  (csrf_token from the editor, content, commit). Edit locks: one file per page under
+  $MEMO0_VAULT/otter/locks/, age by mtime.
 - MCP (port mcp_port, path /mcp): stateless JSON-RPC, bearer token. Locked: HTTP 503
   {"error": "locked", "unlock_url": public_url}.
 - Tokens: `docker compose exec -T mcp memo0-admin token-add <client> <scope>...` prints the token.
