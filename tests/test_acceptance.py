@@ -1,7 +1,8 @@
 """memo0 acceptance cases A1-A20 + A3b (PRD v1 section 5), one test per case, in PRD order.
 
 Run: MEMO0_TESTDATA=<test vault root> .venv/bin/pytest tests -m "not manual"
-A10 checks for markers collected by the tests before it, so run the file in order.
+A10 checks for markers collected by the tests before it, so run the file in order. A19/A20 run before A17
+(the mcp restart there ends the web session).
 """
 import base64
 import hashlib
@@ -124,6 +125,8 @@ def test_a03_otter_view_todos_offen(unlocked):
                      expected_version=cur.get("version"))["ok"] is True
     r = inst.web.get("/wiki/todos/offen", auth=inst.auth())
     assert r.status_code == 200 and line[2:] in r.text  # rendered list item: text without "- "
+    forged = {"x-otterwiki-name": "x", "x-otterwiki-email": "x@x", "x-otterwiki-permissions": "READ,WRITE,ADMIN"}
+    assert inst.web.get("/wiki/-/housekeeping/security-check", auth=inst.auth(), headers=forged).status_code == 403
     r = inst.web.get("/wiki/todos/offen")
     assert r.status_code == 401 and inst.cfg["public_url"] in r.text
     cid = inst.compose("ps", "-q", "otter").stdout.strip()
@@ -423,23 +426,6 @@ def test_a16_migration(unlocked):
     assert checksums(src) == before
 
 
-def restart_count(inst, service: str) -> int:
-    cid = inst.compose("ps", "-q", service).stdout.strip()
-    return int(subprocess.run(["docker", "inspect", "-f", "{{.RestartCount}}", cid],
-                              capture_output=True, text=True).stdout)
-
-
-@pytest.mark.parametrize("service,tool,args", [("hindsight", "fact_recall", {"query": "restart check"}),
-                                               ("mcp", "wiki_list", {})])
-def test_a17_restart_after_kill(unlocked, service, tool, args):
-    inst = unlocked
-    n, t0 = restart_count(inst, service), time.time()
-    inst.kill_main(service)
-    inst.wait(lambda: restart_count(inst, service) == n + 1, 60)
-    inst.wait(lambda: inst.rpc(tool, **args).json()["result"].get("isError") is False, 60 - (time.time() - t0))
-    assert time.time() - t0 <= 60
-
-
 def test_a19_documents_list(unlocked):
     inst, title = unlocked, mark(uid("A19-"))
     pdf = text_pdf(["Liste eins.", "Liste zwei.", "Liste drei."])
@@ -487,6 +473,23 @@ def test_a20_owner_edit_lock(unlocked):
     aged = inst.sh("mcp", 'cd "$MEMO0_VAULT/otter/locks" && ls | grep -c . && touch -d "@$(( $(date +%s) - 1860 ))" *')
     assert int(aged.split()[0]) >= 1
     assert inst.call("wiki_write", path=path, content="after expiry\n", expected_version=v)["ok"] is True
+
+
+def restart_count(inst, service: str) -> int:
+    cid = inst.compose("ps", "-q", service).stdout.strip()
+    return int(subprocess.run(["docker", "inspect", "-f", "{{.RestartCount}}", cid],
+                              capture_output=True, text=True).stdout)
+
+
+@pytest.mark.parametrize("service,tool,args", [("hindsight", "fact_recall", {"query": "restart check"}),
+                                               ("mcp", "wiki_list", {})])
+def test_a17_restart_after_kill(unlocked, service, tool, args):
+    inst = unlocked
+    n, t0 = restart_count(inst, service), time.time()
+    inst.kill_main(service)
+    inst.wait(lambda: restart_count(inst, service) == n + 1, 60)
+    inst.wait(lambda: inst.rpc(tool, **args).json()["result"].get("isError") is False, 60 - (time.time() - t0))
+    assert time.time() - t0 <= 60
 
 
 @pytest.mark.slow

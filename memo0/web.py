@@ -1,4 +1,4 @@
-"""memo0 service: web on :8080 (setup/unlock/lock/status, passkey, read-only wiki view, PDF upload)
+"""memo0 service: web on :8080 (setup/unlock/lock/status, passkey, Otter wiki proxy, documents list, PDF upload)
 and MCP on :8081.
 
 The web view uses a session cookie set by setup/unlock (no Basic auth). Idle lock: no MCP or web request
@@ -9,6 +9,7 @@ import base64
 import html
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import subprocess
@@ -19,15 +20,15 @@ from urllib.parse import urlsplit
 import anyio
 import httpx
 import uvicorn
-from markdown_it import MarkdownIt
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, JSONResponse, Response
+from starlette.background import BackgroundTask
+from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from . import docs, keys, todos  # noqa: F401 (todos registers the todo tools)
 from .config import CFG, HINDSIGHT_URL, KEYS, LLM_KEY, PLAIN, TOKENS, WIKI
-from .mcp import LAST_ACTIVITY, auth_wrapper, mcp, safe_path, vault_unlocked, write_file
+from .mcp import LAST_ACTIVITY, auth_wrapper, lock_file, mcp, vault_unlocked, write_file
 
 COOKIE = "memo0_session"
 P = urlsplit(CFG["public_url"]).path.rstrip("/")  # path prefix when served under a sub-path (Caddy strips it)
@@ -35,7 +36,6 @@ SESSIONS: set[str] = set()
 VAULT_LOCK = asyncio.Lock()
 CSP = ("default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'self'; "
        "base-uri 'none'; frame-ancestors 'none'")
-MD = MarkdownIt("commonmark", {"html": False}).enable("table")
 UNLOCK_JS = (Path(__file__).parent / "unlock.js").read_bytes()
 PASSKEY_MSG = f"<p id=pkmsg></p><script src={P}/unlock.js></script>"
 CSS = ("body{font:17px/1.5 -apple-system,sans-serif;max-width:760px;margin:0 auto;padding:12px 16px;"
@@ -116,7 +116,7 @@ async def home(request: Request):
         return page("<p>First run: choose the passphrase.</p>"
                     + form("/setup", "new_passphrase", "Set passphrase", KEY_FIELD))
     if vault_unlocked() and authed(request):
-        return page(f"<p>Unlocked.</p><p><a href={P}/wiki/>Wiki</a></p>"
+        return page(f"<p>Unlocked.</p><p><a href={P}/wiki/>Wiki</a> · <a href={P}/docs>Dokumente</a></p>"
                     f"<form method=post action={P}/upload enctype=multipart/form-data><input type=file name=file "
                     "accept=application/pdf required><input name=title placeholder=Title required>"
                     f"<input name=type placeholder='{'|'.join(CFG['doc_types'])}' required>"
@@ -234,22 +234,72 @@ async def status(request: Request):
     return JSONResponse({"state": "unlocked" if vault_unlocked() else "locked", "hindsight": hs})
 
 
+OTTER = httpx.AsyncClient(base_url="http://otter:8080", timeout=60)
+OWNER = {"x-otterwiki-name": "owner (otter)", "x-otterwiki-email": "owner@memo0",
+         "x-otterwiki-permissions": "READ,WRITE"}
+MOUNT = (P + "/wiki").encode()  # Otter is mounted here (otter/otter.sh)
+HOP = {"connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "host"}
+
+
 async def wiki(request: Request):
+    """Proxy to Otter (streaming) after memo0's session check, as the owner with READ,WRITE (never ADMIN/UPLOAD).
+    Edit lock: opening Otter's editor for a page locks it against wiki_write; save or cancel ends it."""
     if r := refuse(request):
         return r
-    path = request.path_params["path"]
-    if not path or path.endswith("/"):
-        pages = sorted(str(p.relative_to(WIKI)) for p in WIKI.rglob("*.md") if ".git" not in p.parts)
-        items = "".join(f"<li><a href='{P}/wiki/{html.escape(p)}'>{html.escape(p)}</a>" for p in pages
-                        if p.startswith(path))
-        return page(f"<ul>{items}</ul>")
+    path = request.url.path  # /wiki/... (Caddy stripped the prefix); Otter is mounted at P/wiki
+    rel = path.removeprefix("/wiki/")
+    if m := re.fullmatch(r"(.+)/edit(/[^/]+)?", rel):  # Otter's editor (views.py:559-560)
+        write_file(lock_file(m[1]), b"")
+    if request.method == "GET" and request.headers.get("referer", "").split("?")[0].endswith(path + "/edit"):
+        lock_file(rel).unlink(missing_ok=True)  # Otter's cancel: a link from the editor back to the page
+    headers = [(k, v) for k, v in request.headers.items() if k not in HOP and not k.startswith("x-otterwiki-")
+               and k != "cookie"] + list(OWNER.items())
+    cookies = "; ".join(f"{k}={v}" for k, v in request.cookies.items() if k != COOKIE)
+    if cookies:
+        headers.append(("cookie", cookies))
+    headers.append(("host", request.headers.get("host", "")))
+    req = OTTER.build_request(request.method, P + path, params=request.url.query, headers=headers,
+                              content=request.stream() if request.method in ("POST", "PUT") else None)
     try:
-        full = safe_path(path)
-    except ValueError:
-        return page("<p>Invalid path.</p>", 400)
-    if not full.is_file():
-        return page("<p>No such page.</p>", 404)
-    return page(f"<p><a href={P}/wiki/>Wiki</a> / {html.escape(path)}</p>" + MD.render(full.read_text()))
+        up = await OTTER.send(req, stream=True)
+    except httpx.HTTPError:
+        return page("<p>Wiki is starting, try again in a moment.</p>", 503)
+    if (m := re.fullmatch(r"(.+)/save", rel)) and request.method == "POST" and up.status_code < 400:
+        lock_file(m[1]).unlink(missing_ok=True)  # Otter's save (views.py:570)
+    hdrs = [(k.encode(), v.encode()) for k, v in up.headers.multi_items() if k.lower() not in HOP]
+    if not up.headers.get("content-type", "").startswith("text/html"):
+        resp = StreamingResponse(up.aiter_raw(), up.status_code, background=BackgroundTask(up.aclose))
+        resp.raw_headers = hdrs
+        return resp
+    # Otter writes some links as href="/<page>" without its mount (menutree.html:18-30, wiki.py:552): add it
+    body = re.sub(rb'href="/(?!' + re.escape(MOUNT[1:]) + rb'/)', b'href="' + MOUNT + b'/', await up.aread())
+    await up.aclose()
+    resp = Response(body, up.status_code)
+    resp.raw_headers = [h for h in hdrs if h[0] != b"content-length"] + [(b"content-length", str(len(body)).encode())]
+    return resp
+
+
+def documents_page(rows: list[dict]) -> str:
+    def row(d):
+        date = " - ".join(x for x in (d["valid_from"], d["valid_to"]) if x) or d["added_at"][:10]
+        state = "" if d["status"] == "active" else " (replaced)"
+        return (f"<tr><td><a href='{P}/docs/{html.escape(d['doc_id'])}'>{html.escape(d['title'])}</a>{state}</td>"
+                f"<td>{html.escape(date)}</td><td>{d['pages']} p.</td><td>{html.escape(d['type'])}</td></tr>")
+    return (f"<p><a href={P}/>memo0</a> / <a href={P}/wiki/>Wiki</a></p><table>"
+            + "".join(map(row, rows)) + "</table>")
+
+
+async def documents(request: Request):
+    """Documents list; each row opens the original PDF inline (removed documents are gone from the index)."""
+    if r := refuse(request):
+        return r
+    doc_id = request.path_params.get("doc_id")
+    if doc_id is None:
+        return page(documents_page(await anyio.to_thread.run_sync(docs.list_docs)))
+    if doc_id not in {d["doc_id"] for d in await anyio.to_thread.run_sync(docs.list_docs)}:
+        return page("<p>No such document.</p>", 404)
+    return Response((docs.ORIG / f"{doc_id}.pdf").read_bytes(), media_type="application/pdf",
+                    headers={"content-disposition": "inline", "cache-control": "no-store"})
 
 
 async def upload(request: Request):
@@ -282,7 +332,9 @@ def track(app):
 
 web = Starlette(routes=[
     Route("/", home), Route("/setup", setup, methods=["POST"]), Route("/unlock", unlock, methods=["POST"]),
-    Route("/lock", lock, methods=["POST"]), Route("/status", status), Route("/wiki/{path:path}", wiki),
+    Route("/lock", lock, methods=["POST"]), Route("/status", status),
+    Route("/wiki/{path:path}", wiki, methods=["GET", "POST"]), Route("/docs", documents),
+    Route("/docs/{doc_id}", documents),
     Route("/upload", upload, methods=["POST"]), Route("/llm-key", llm_key, methods=["POST"]),
     Route("/unlock.js", lambda r: Response(UNLOCK_JS, media_type="text/javascript")), Route("/passkey", passkey_info),
     Route("/passkey/register", passkey_register, methods=["POST"]),

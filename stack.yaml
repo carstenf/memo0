@@ -48,6 +48,26 @@ services:
     restart: always
     init: true
 
+  otter:                                        # wiki web view; no host port: reached only through mcp's web
+    image: redimp/otterwiki:2.20.6-slim@sha256:967de9e2fb556be8abe3a1f7da9c7f3a71a48fadadb00036287746e505cb9208
+    restart: always
+    init: true
+    user: "999:999"
+    entrypoint: ["/otter.sh"]
+    tmpfs: [/tmp, /app-data]                    # uwsgi pidfile, upload spool, HOME: RAM only
+    environment:
+      AUTH_METHOD: PROXY_HEADER                 # headers set by mcp's web; client-sent ones are stripped there
+      DISABLE_REGISTRATION: "true"
+      COMMIT_MESSAGE: OPTIONAL
+      RETAIN_PAGE_NAME_CASE: "true"
+      LOG_LEVEL: WARNING
+      HOME_PAGE: todos/offen                    # start page (a /-/ special page would redirect without the prefix)
+    volumes:
+      - *data
+      - ctl:/ctl
+      - {type: bind, source: "${MEMO0_CONFIG:-./memo0.toml}", target: /etc/memo0.toml, read_only: true}
+      - {type: bind, source: ./otter/otter.sh, target: /otter.sh, read_only: true}
+
   mcp:
     build: .
     restart: always

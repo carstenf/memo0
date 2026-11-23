@@ -74,6 +74,7 @@ reachable and keep plaintext off the host disk. Run them once per host or per in
    `public_url` in memo0.toml = `https://<host>/memo0-<name>-web/`: the web pages take their link, form, script
    and cookie paths from its path (Caddy strips it, memo0 sees `/...`); locked MCP replies point there. WebAuthn
    rpId = the host.
+   The wiki view (Otter) has no port of its own: memo0's web proxies `/wiki/*` to it, so the web route covers it.
    The `header_up Host` line is required: the MCP server's DNS-rebinding guard accepts only `<bind>:<mcp_port>`
    or `<bind>` as Host (memo0/mcp.py, `allowed_hosts`) and answers 421 to the public host name; `-Origin` because
    it allows no browser origin. If the MCP port is not to be public, leave out the MCP and discovery handles and reach it over

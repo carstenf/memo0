@@ -1,4 +1,4 @@
-# full pinned set (resolved once; direct deps: mcp, uvicorn, httpx, pymupdf, cryptography, markdown-it-py, numpy)
+# full pinned set (resolved once; direct deps: mcp, uvicorn, httpx, pymupdf, cryptography, numpy)
 annotated-types==0.8.0
 anyio==4.16.0
 attrs==26.1.0
@@ -13,9 +13,7 @@ httpx-sse==0.4.3
 idna==3.20
 jsonschema==4.26.0
 jsonschema-specifications==2025.9.1
-markdown-it-py==4.3.0
 mcp==1.30.0
-mdurl==0.1.2
 numpy==2.5.4
 pycparser==3.12
 pydantic==2.14.4

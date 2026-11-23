@@ -28,6 +28,9 @@ Use the same `-p memo0-<name>` (and `MEMO0_CONFIG`) for every later `docker comp
 - `public_url` may carry a path (`https://<host>/memo0-<name>-web/`, Caddy strips it): pages, forms and the cookie
   follow it. Caddy forms: `docs/host-steps.md`.
 - Lock by hand with the Lock button on the unlocked page; it also locks after `idle_minutes` without requests.
+- The unlocked page links **Wiki** (An Otter Wiki at `<public_url>/wiki/`, same login; its sidebar links back to
+  Einstellungen and Dokumente) and **Dokumente** (list; each row opens the original PDF). While a page is open in the
+  Otter editor, agents' `wiki_write` on it is refused until you save or cancel (or after 30 min).
 
 ## Agent tokens
 

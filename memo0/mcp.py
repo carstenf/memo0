@@ -12,6 +12,7 @@ import subprocess
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import anyio
 import httpx
@@ -23,6 +24,13 @@ from .config import CFG, FACT_BANK, LLM_KEY, PLAIN, TOKENS, WIKI
 from .keys import state, write_file
 
 MAX_PAGE_BYTES = 512 * 1024
+LOCKS = PLAIN / "otter" / "locks"  # one file per page open in the owner's Otter editor (web.py); older than 30 min: ignored
+EDITING = "page is being edited by the owner in the wiki view; try again later"
+
+
+def lock_file(page: str) -> Path:
+    """Lock file of a wiki page given as Otter page name ('todos/offen') or file path ('todos/offen.md')."""
+    return LOCKS / quote(page.removesuffix(".md").lower(), safe="")
 LAST_ACTIVITY = [time.time()]  # MCP and web requests (not /status) push the idle lock back
 
 _client = contextvars.ContextVar("client", default=None)
@@ -169,6 +177,9 @@ def wiki_write(path: str, content: str, expected_version: str | None = None) -> 
     data = content.encode("utf-8")
     if len(data) > MAX_PAGE_BYTES:
         raise ValueError("page too large")
+    lock = lock_file(path)
+    if lock.exists() and time.time() - lock.stat().st_mtime < 1800:
+        return {"ok": False, "error": EDITING}
     if full.exists():
         current = blob_version(full.read_bytes())
         if expected_version != current:

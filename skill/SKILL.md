@@ -19,8 +19,8 @@ Ask: **can this become outdated?** No, it is an original source → Docs. Yes an
 ## Locked instance
 
 The vault is encrypted and locks itself after the configured idle time. While locked every call fails with HTTP 503 `locked` (bridge: `memo0: HTTP 503: locked, unlock at <unlock_url>`). Then:
-- tell the owner in one line: "memo0 is locked - unlock here: <unlock_url>" (passphrase or passkey in Safari);
-- do not retry in a loop; continue when the owner says it is unlocked;
+- tell the owner: "memo0 is locked - unlock here: <unlock_url>" (passphrase or passkey in Safari);
+- do not retry in a loop; continue once unlocked;
 
 ## Answering a question
 
@@ -40,7 +40,7 @@ One fact = one `fact_retain` call: 1-2 self-contained sentences with names, date
 ## Wiki pages
 
 1. `wiki_search` first - update the existing page instead of creating a second one.
-2. `wiki_read`, then `wiki_write` with its `version` as `expected_version`. On `conflict`: read again, merge, write again. A new page has no `expected_version`.
+2. `wiki_read`, then `wiki_write` with its `version` as `expected_version`. On `conflict`: read again, merge, write again. A new page has no `expected_version`. "Being edited by the owner": try later.
 3. First line `Stand: YYYY-MM-DD`. List sources (URLs, `memo0://doc/<doc_id>` + page).
 4. Paths: lowercase `topic/sub-topic.md`; letters, digits, `-`, `_`, `/`.
 5. New page → pointer fact `"<one-sentence summary> - see memo0://wiki/<path>"`.
