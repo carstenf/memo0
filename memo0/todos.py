@@ -7,6 +7,28 @@ from typing import Any
 from .mcp import WIKI, commit, mcp, require, safe_path, write_file
 
 INDEX = "todos/offen.md"
+# First content of the index (manual for the owner); project lines are appended under "## Projekte".
+INDEX_HEAD = """# Offene Todos – Index
+
+## Bedienung
+
+Todos pflegst du, indem du es Claude im Chat sagst. Claude benutzt dafür die Todo-Tools; im Browser ist das Wiki nur zum Lesen.
+
+| Was du willst | Was du Claude sagst | Was passiert |
+|---|---|---|
+| Neues Todo | „Todo für memo0: Passkey testen“ | Punkt kommt auf `todos/memo0.md` (Seite wird neu angelegt, wenn es sie nicht gibt), Zähler hier +1 |
+| Neues Projekt | „Neues Todo-Projekt espresso-mcp: Ziel …, erster Punkt …“ | neue Seite mit Ziel als Kontext, neue Zeile hier |
+| Überblick | „Was ist offen?“ oder „Todos für memo0“ | Liste aller bzw. eines Projekts |
+| Erledigt | „Passkey testen ist erledigt“ | Punkt wird gelöscht (nicht abgehakt), Zähler −1; der letzte Punkt löscht die Projektseite und ihre Zeile hier |
+| Kontext ändern | „Schreib auf die memo0-Todo-Seite: …“ | Claude ändert den Text oben auf der Projektseite |
+
+Die Zeilen unten pflegen die Tools selbst – nicht von Hand ändern. Alte Stände stehen in der git-Historie (Tabellenform vor der Umstellung: Version `29a8791faf`).
+
+**Regel (Carsten 2026-11-12):** Jeder Todo zahlt auf ein laufendes Ziel ein und hilft jemandem konkret. Entfällt das Ziel, entfällt der Todo. Keine „Optional“- oder „später vielleicht“-Punkte.
+
+## Projekte
+
+"""
 
 
 def page_of(project: str) -> str:
@@ -23,7 +45,7 @@ def open_items(text: str) -> list[str]:
 def set_index(project: str, n: int):
     """Set (n > 0) or drop (n == 0) the project's line in todos/offen.md; other lines stay as they are."""
     full = WIKI / INDEX
-    lines = full.read_text().splitlines() if full.exists() else ["# Offen", ""]
+    lines = (full.read_text() if full.exists() else INDEX_HEAD).splitlines()
     new, mark = f"- [{project}]({project}.md): {n} offen", f"]({project}.md)"
     i = next((i for i, line in enumerate(lines) if mark in line), None)
     if i is None:

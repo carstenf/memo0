@@ -54,6 +54,7 @@ the bridge the call fails with `memo0: HTTP 503: locked, unlock at <public_url>`
   deletes the source file after filing; no extra rights are needed unless the host maps root (e.g. root-squash NFS).
 - `docs_search` `score`: rank fusion (RRF, 1/(60+rank) summed over vector and keyword ranks), only for ordering,
   not a similarity; about 0.033 = top in both lists.
-- Todos: after the last item of the last project, `todos/offen.md` stays as an empty page (`# Offen`).
+- Todos: `todos/offen.md` starts with a short manual (how to tell Claude about todos) and `## Projekte`; the tools
+  append and drop one line per project below it. After the last item of the last project only that header stays.
 - While unlocked, the plaintext is mounted at `<data_dir>/plain` on the host, mode 0700, owner uid 999 (Postgres' uid);
   only root (and that uid) can read it.
