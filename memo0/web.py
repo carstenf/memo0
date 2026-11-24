@@ -284,10 +284,9 @@ async def wiki(request: Request):
         resp = StreamingResponse(up.aiter_raw(), up.status_code, background=BackgroundTask(up.aclose))
         resp.raw_headers = hdrs
         return resp
-    # Otter writes some links as href="/<page>" without its mount (menutree.html:18-30, wiki.py:552): add it
+    # kept because Otter's templates write href="/<page>" without its mount (SCRIPT_NAME): sidebar tree
+    # menutree.html:18-30 and wiki.py:552; add the mount (no upstream fix, decision 2026-11-24 21:51)
     body = re.sub(rb'href="/(?!' + re.escape(MOUNT[1:]) + rb'/)', b'href="' + MOUNT + b'/', await up.aread())
-    # relative links to wiki files ('x.md', 'x.md#a'): Otter's page URL has no .md
-    body = re.sub(rb'href="(?![a-z][a-z0-9+.-]*:|/|#)([^"]*?)\.md(#[^"]*)?"', rb'href="\1\2"', body)
     await up.aclose()
     resp = Response(body, up.status_code)
     resp.raw_headers = [h for h in hdrs if h[0] != b"content-length"] + [(b"content-length", str(len(body)).encode())]
