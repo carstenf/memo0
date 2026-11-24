@@ -2,7 +2,7 @@
 
 /ctl/cc_cmd (FIFO): "start" runs `claude setup-token` in a pty and writes the login URL to /ctl/cc_reply;
 "code <code#state>" pastes the code, stores the printed token in the vault (config/llm_key) and replies ok, or
-"failed: <last CLI lines>" with tokens and codes masked. The token goes only into the vault; the code passes only
+"failed: <why>" (no CLI output is shown: it may echo the code). The token goes only into the vault; the code passes only
 through the FIFO. A thread keeps reading the pty so the CLI never blocks on a full terminal.
 """
 import fcntl
@@ -17,10 +17,8 @@ import time
 CLI = "/app/api/.venv/lib/python3.11/site-packages/claude_agent_sdk/_bundled/claude"
 KEY = "/data/plain/config/llm_key"
 CSI = rb"\x1b\[[0-9;?]*[ -/]*[@-~]"
-ANSI = CSI + rb"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][A-Za-z0-9]|\x1b[=>78]"
 URL = rb"\x1b\]8;[^;]*;(https://[^\x07\x1b]+/oauth/authorize[^\x07\x1b]+)"
 TOKEN = rb"sk-ant-oat[A-Za-z0-9_-]{80,500}AA"  # as NanoClaw (setup/lib/captured-token.ts): full token ends in AA
-SECRET = r"sk-ant-\S+|[A-Za-z0-9_#=-]{24,}"  # tokens, code#state, PKCE values
 
 
 def reply(text):
@@ -59,18 +57,6 @@ def find_token(out, start, timeout, reader):
     return last().decode() or None
 
 
-def reason(raw, code):
-    """Last lines the CLI printed, without escapes, secrets or the code itself."""
-    text = re.sub(ANSI, b"", raw).decode(errors="replace").replace("\r", "\n")
-    def mask(m):  # the CLI echoes the end of the code; plain words like "code" stay readable
-        w = m.group()
-        return "<code>" if w in code and not (w.isalpha() and w.islower() and len(w) < 8) else w
-    text = re.sub(r"[A-Za-z0-9_#=-]{4,}", mask, text) if code else text
-    lines = [re.sub(SECRET, "<masked>", l).strip(" *") for l in text.split("\n")]
-    lines = ["<code>" if code and len(l) > 1 and l in code else l for l in lines]  # input echo: end of the code
-    return " | ".join([l for l in lines if l.strip()][-6:])[-600:] or "no output"
-
-
 def stop(pid, fd):
     os.kill(pid, 9)
     os.waitpid(pid, 0)
@@ -94,7 +80,7 @@ while True:
         out = bytearray()
         reader = threading.Thread(target=drain, args=(fd, out), daemon=True)
         reader.start()
-        reply(wait_for(out, 0, URL, 30, reader) or "failed: " + reason(bytes(out), ""))
+        reply(wait_for(out, 0, URL, 30, reader) or "failed: no login URL")
     elif cmd == "code" and pid:
         start = len(out)
         os.write(fd, arg.encode())
@@ -107,7 +93,7 @@ while True:
             with open(KEY + ".tmp", "w") as f:
                 f.write(token)
             os.replace(KEY + ".tmp", KEY)
-        why = "vault not mounted" if token else reason(bytes(out[start:]), arg)
+        why = "vault not mounted" if token else "no token, start again"
         stop(pid, fd)
         pid = token = None
         reply("ok" if stored else "failed: " + why)

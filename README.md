@@ -17,7 +17,7 @@ Use the same `-p memo0-<name>` (and `MEMO0_CONFIG`) for every later `docker comp
 
 - The first visit asks for the passphrase. Facts need an LLM for extraction, set by `llm_provider` in memo0.toml:
   default `claude-code` with Sonnet (`llm_model = "claude-sonnet-5-5"`, a Claude Pro/Max login: press "Claude Code
-  login (facts)" on the unlocked page, sign in, copy the code, "Save login"), or `openai`
+  login (facts)" on the settings page, sign in, copy the code, "Save login"), or `openai`
   (`llm_model = "gpt-4o-mini"`, the OpenAI key field on the first page). Until the login or key is saved, docs,
   wiki and todos work, but the fact tools answer `fact store not set up: no LLM credential yet - ...` with the
   page and button to use (Hindsight starts only then).
@@ -62,3 +62,7 @@ the bridge the call fails with `memo0: HTTP 503: locked, unlock at <public_url>`
   append and drop one line per project below it. After the last item of the last project only that header stays.
 - While unlocked, the plaintext is mounted at `<data_dir>/plain` on the host, mode 0700, owner uid 999 (Postgres' uid);
   only root (and that uid) can read it.
+- Claude Code login (`hindsight/cc_login.py` drives `claude setup-token` in a pty): the CLI wants the whole
+  `code#state` as pasted; Enter goes 1 s after the code (else Ink may take it as part of the paste); the pty must be
+  read all the time (a full terminal blocks the CLI); a bad code shows `OAuth error: <msg> | Press Enter to retry`
+  and the CLI does not exit, so the page answers `failed: no token, start again`.
