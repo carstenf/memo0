@@ -249,7 +249,7 @@ OTTER = httpx.AsyncClient(base_url="http://otter:8080", timeout=60)
 OWNER = {"x-otterwiki-name": "owner (otter)", "x-otterwiki-email": "owner@memo0",
          "x-otterwiki-permissions": "READ,WRITE"}
 MOUNT = (P + "/wiki").encode()  # Otter is mounted here (otter/otter.sh)
-HOP = {"connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "host"}
+HOP = {"connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade"}
 
 
 async def wiki(request: Request):
@@ -271,7 +271,6 @@ async def wiki(request: Request):
     cookies = "; ".join(f"{k}={v}" for k, v in request.cookies.items() if k != COOKIE)
     if cookies:
         headers.append(("cookie", cookies))
-    headers.append(("host", request.headers.get("host", "")))
     req = OTTER.build_request(request.method, P + path, params=request.url.query, headers=headers,
                               content=request.stream() if request.method in ("POST", "PUT") else None)
     try:
