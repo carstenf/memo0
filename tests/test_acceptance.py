@@ -17,6 +17,7 @@ import time
 import zipfile
 import tomllib
 from pathlib import Path
+from urllib.parse import urljoin
 
 import httpx
 import pymupdf
@@ -25,7 +26,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
 from conftest import (REPO, START, Stack, b64d, instance_config, llm_key, scanned_page_pdf, vault_root,
-                      text_pdf, uid, write_toml)
+                      text_pdf, toml_line, uid)
 
 MARKERS: list[str] = [k for k in [llm_key()] if k]  # titles, queries, secrets: never in a log or on disk in plaintext
 
@@ -125,8 +126,9 @@ def test_a03_otter_view_todos_offen(unlocked):
                      expected_version=cur.get("version"))["ok"] is True
     r = inst.web.get("/wiki/todos/offen", auth=inst.auth())
     assert r.status_code == 200 and line[2:] in r.text  # rendered list item: text without "- "
-    forged = {"x-otterwiki-name": "x", "x-otterwiki-email": "x@x", "x-otterwiki-permissions": "READ,WRITE,ADMIN"}
-    assert inst.web.get("/wiki/-/housekeeping/security-check", auth=inst.auth(), headers=forged).status_code == 403
+    for sep in "-_":  # uwsgi maps X_Otterwiki_* to the same CGI variable as X-Otterwiki-*
+        forged = {f"x{sep}otterwiki{sep}{k}": v for k, v in (("name", "x"), ("email", "x@x"), ("permissions", "READ,WRITE,ADMIN"))}
+        assert inst.web.get("/wiki/-/housekeeping/security-check", auth=inst.auth(), headers=forged).status_code == 403, sep
     r = inst.web.get("/wiki/todos/offen")
     assert r.status_code == 401 and inst.cfg["public_url"] in r.text
     cid = inst.compose("ps", "-q", "otter").stdout.strip()
@@ -499,11 +501,18 @@ def test_a18_fresh_host_copy():
     root.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "clone", "-q", str(REPO), str(root / "memo0")], check=True)
     clone = root / "memo0"
-    cfg = tomllib.loads((clone / "config.example.toml").read_text())
+    example = (clone / "config.example.toml").read_text()
+    cfg = tomllib.loads(example)
     cfg.update(instance_config("test3", 13130, vault_root()))
+    cfg["public_url"] += "/a18-web"  # served under a path prefix that the proxy (Caddy) strips
     cfg["inbox_dir"].mkdir(parents=True, exist_ok=True)
-    write_toml(clone / "memo0.toml", cfg)
+    lines = []  # memo0.toml = config.example.toml with new values, its trailing comments kept
+    for ln in example.splitlines():
+        m = re.fullmatch(r"(\w+) *= *(.*?)( +#.*)?", ln)
+        lines.append(toml_line(m[1], cfg[m[1]]) + (m[3] or "") if m else ln)
+    (clone / "memo0.toml").write_text("\n".join(lines) + "\n")
     st = Stack("test3", cfg, clone / "memo0.toml", workdir=clone)
+    st.web = httpx.Client(base_url=f"http://127.0.0.1:{cfg['web_port']}", timeout=120)  # as behind Caddy
     st.down()
     try:
         st.up()
@@ -516,6 +525,12 @@ def test_a18_fresh_host_copy():
         code = uid("a18code")
         assert st.call("fact_retain", text=f"The fresh host check code is {code}.")["ok"] is True
         assert any(code in h["text"] for h in st.call("fact_recall", query=f"fresh host check code {code}")["results"])
+        r = st.web.get("/wiki/-/index", auth=st.auth())
+        assert r.status_code == 200, r.text[:200]
+        for title in ("Einstellungen", "Dokumente"):  # Otter's sidebar menu, followed as the browser would via Caddy
+            href = urljoin(cfg["public_url"] + "/wiki/-/index", re.search(rf'<a href="([^"]*)">(?:(?!</a>).)*?{title}', r.text, re.S)[1])
+            assert href.startswith(cfg["public_url"] + "/"), (title, href)
+            assert st.web.get(href.removeprefix(cfg["public_url"]), auth=st.auth()).status_code == 200, (title, href)
         conf = json.loads(st.compose("config", "--format", "json").stdout)
         allowed = (str(clone), str(cfg["data_dir"]), str(cfg["inbox_dir"]))
         for name, svc in conf["services"].items():
