@@ -295,27 +295,23 @@ async def wiki(request: Request):
     return resp
 
 
-def documents_page(rows: list[dict]) -> str:
+async def documents(request: Request):
+    """Documents list; each row opens the original PDF inline (an original exists exactly for indexed documents)."""
+    if r := refuse(request):
+        return r
+    if (doc_id := request.path_params.get("doc_id")) is not None:
+        if not (f := docs.ORIG / f"{doc_id}.pdf").is_file():
+            return page("<p>No such document.</p>", 404)
+        return Response(f.read_bytes(), media_type="application/pdf",
+                        headers={"content-disposition": "inline", "cache-control": "no-store"})
+
     def row(d):
         date = " - ".join(x for x in (d["valid_from"], d["valid_to"]) if x) or d["added_at"][:10]
         state = "" if d["status"] == "active" else " (replaced)"
         return (f"<tr><td><a href='{P}/docs/{html.escape(d['doc_id'])}'>{html.escape(d['title'])}</a>{state}</td>"
                 f"<td>{html.escape(date)}</td><td>{d['pages']} p.</td><td>{html.escape(d['type'])}</td></tr>")
-    return (f"<p><a href={P}/wiki/>Wiki</a> · <a href={P}/settings>Einstellungen</a></p><table>"
-            + "".join(map(row, rows)) + "</table>")
-
-
-async def documents(request: Request):
-    """Documents list; each row opens the original PDF inline (removed documents are gone from the index)."""
-    if r := refuse(request):
-        return r
-    doc_id = request.path_params.get("doc_id")
-    if doc_id is None:
-        return page(documents_page(await anyio.to_thread.run_sync(docs.list_docs)))
-    if doc_id not in {d["doc_id"] for d in await anyio.to_thread.run_sync(docs.list_docs)}:
-        return page("<p>No such document.</p>", 404)
-    return Response((docs.ORIG / f"{doc_id}.pdf").read_bytes(), media_type="application/pdf",
-                    headers={"content-disposition": "inline", "cache-control": "no-store"})
+    return page(f"<p><a href={P}/wiki/>Wiki</a> · <a href={P}/settings>Einstellungen</a></p><table>"
+                + "".join(map(row, await anyio.to_thread.run_sync(docs.list_docs))) + "</table>")
 
 
 async def upload(request: Request):
