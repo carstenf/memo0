@@ -265,7 +265,8 @@ async def wiki(request: Request):
         write_file(lock_file(m[1]), b"")
     if request.method == "GET" and request.headers.get("referer", "").split("?")[0].endswith(path + "/edit"):
         lock_file(rel).unlink(missing_ok=True)  # Otter's cancel: a link from the editor back to the page
-    headers = [(k, v) for k, v in request.headers.items() if k not in HOP and not k.startswith("x-otterwiki-")
+    # client-sent Otter auth headers go, also as x_otterwiki_* (uwsgi maps "_" and "-" to the same variable)
+    headers = [(k, v) for k, v in request.headers.items() if k not in HOP and not k.replace("_", "-").startswith("x-otterwiki-")
                and k != "cookie"] + list(OWNER.items())
     cookies = "; ".join(f"{k}={v}" for k, v in request.cookies.items() if k != COOKIE)
     if cookies:

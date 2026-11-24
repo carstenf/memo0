@@ -60,6 +60,7 @@ services:
     entrypoint: ["/otter.sh"]
     tmpfs: [/tmp, /app-data]                    # uwsgi pidfile, upload spool, HOME: RAM only
     environment:
+      PUBLIC_URL: ${public_url}
       AUTH_METHOD: PROXY_HEADER                 # headers set by mcp's web; client-sent ones are stripped there
       DISABLE_REGISTRATION: "true"
       COMMIT_MESSAGE: OPTIONAL
@@ -70,7 +71,6 @@ services:
     volumes:
       - *data
       - ctl:/ctl
-      - {type: bind, source: "${MEMO0_CONFIG:-./memo0.toml}", target: /etc/memo0.toml, read_only: true}
       - {type: bind, source: ./otter/otter.sh, target: /otter.sh, read_only: true}
       - {type: bind, source: ./otter/custom.js, target: /app/otterwiki/static/custom/custom.js, read_only: true}  # menu to the top (USE_STATIC_PATH)
 

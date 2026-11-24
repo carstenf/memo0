@@ -2,7 +2,7 @@
 # An Otter Wiki runs only while the vault is unlocked, as uid 999 (owner of the vault plaintext); all its state
 # (settings with SECRET_KEY, SQLite with drafts and cache) is in the vault. Mounted under <web prefix>/wiki so
 # its links carry the prefix; memo0's web proxies to it after its own session check and sets the auth headers.
-U=$(sed -n 's/^public_url *= *"\(.*\)"$/\1/p' /etc/memo0.toml); U=${U%/}
+U=${PUBLIC_URL%/}  # public_url from memo0.toml, parsed by compose
 M=$(echo "$U" | sed 's#^[a-z]*://[^/]*##')/wiki S=/data/plain/otter  # e.g. /memo0-test-web/wiki
 export UWSGI_MOUNT="$M=otterwiki.server:app" UWSGI_MANAGE_SCRIPT_NAME=true \
   SESSION_COOKIE_PATH="$M/" SESSION_COOKIE_NAME=memo0_otter

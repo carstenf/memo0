@@ -7,28 +7,8 @@ from typing import Any
 from .mcp import EDITING, WIKI, commit, editing, mcp, require, safe_path, write_file
 
 INDEX = "todos/offen.md"
-# First content of the index (manual for the owner); project lines are appended under "## Projekte".
-INDEX_HEAD = """# Offene Todos – Index
-
-## Bedienung
-
-Todos pflegst du, indem du es Claude im Chat sagst. Claude benutzt dafür die Todo-Tools; im Browser ist das Wiki nur zum Lesen.
-
-| Was du willst | Was du Claude sagst | Was passiert |
-|---|---|---|
-| Neues Todo | „Todo für memo0: Passkey testen“ | Punkt kommt auf `todos/memo0.md` (Seite wird neu angelegt, wenn es sie nicht gibt), Zähler hier +1 |
-| Neues Projekt | „Neues Todo-Projekt espresso-mcp: Ziel …, erster Punkt …“ | neue Seite mit Ziel als Kontext, neue Zeile hier |
-| Überblick | „Was ist offen?“ oder „Todos für memo0“ | Liste aller bzw. eines Projekts |
-| Erledigt | „Passkey testen ist erledigt“ | Punkt wird gelöscht (nicht abgehakt), Zähler −1; der letzte Punkt löscht die Projektseite und ihre Zeile hier |
-| Kontext ändern | „Schreib auf die memo0-Todo-Seite: …“ | Claude ändert den Text oben auf der Projektseite |
-
-Die Zeilen unten pflegen die Tools selbst – nicht von Hand ändern. Alte Stände stehen in der git-Historie (Tabellenform vor der Umstellung: Version `29a8791faf`).
-
-**Regel (Carsten 2026-11-12):** Jeder Todo zahlt auf ein laufendes Ziel ein und hilft jemandem konkret. Entfällt das Ziel, entfällt der Todo. Keine „Optional“- oder „später vielleicht“-Punkte.
-
-## Projekte
-
-"""
+# First content of a new index; project lines are appended under "## Projekte".
+INDEX_HEAD = "# Offene Todos – Index\n\nDie Zeilen unter „Projekte“ pflegen die Todo-Tools; nicht von Hand ändern.\n\n## Projekte\n\n"
 
 
 def page_of(project: str) -> str:

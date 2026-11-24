@@ -12,22 +12,22 @@ reachable and keep plaintext off the host disk. Run them once per host or per in
      (`cswap /dev/disk/by-id/<part> /dev/urandom swap,cipher=aes-xts-plain64,size=512`), point `/etc/fstab` at
      `/dev/mapper/cswap`, `swapoff -a && systemctl daemon-reload && swapon -a`.
    - Swap file: replace it with zram (`zram-tools`) or the crypttab form on a partition.
-   - Lenovo1 (checked 2026-11-23): a plain, unencrypted 4 GB swap file `/swap.img`, fully in use. The owner decides
-     at deploy: zram, encrypted swap partition, or no swap.
+   - Check with `swapon --show`; a plain swap file is unencrypted. The owner decides at deploy: zram, encrypted swap
+     partition, or no swap.
 2. **FUSE for Docker:** `/dev/fuse` present (`modprobe fuse`). The `vault` container needs it plus
    `apparmor:unconfined` and `SYS_ADMIN` (set in stack.yaml).
-3. **uid 999:** gocryptfs and Postgres run as uid/gid 999, so on the host the vault files belong to 999 (on Lenovo1
-   `dnsmasq:systemd-journal`). While unlocked, `<data_dir>/plain` is mode 0700 for that owner: only root and uid 999
+3. **uid 999:** gocryptfs and Postgres run as uid/gid 999, so on the host the vault files belong to 999 (shown under
+   whatever names that uid/gid has on the host). While unlocked, `<data_dir>/plain` is mode 0700 for that owner: only root and uid 999
    can read it. uid 999 must therefore stay a system account without login and must not run other services that
    handle untrusted input (`getent passwd 999`).
 
 ## Per instance
 
-1. **Ports:** web_port and mcp_port from a production range in MASTER.md / PORTS.md (the 13xxx ports in the
+1. **Ports:** web_port and mcp_port from the host's production port range (the 13xxx ports in the
    examples are dev/test ports). Bind to 127.0.0.1 (or the WireGuard address if Caddy runs on another host).
 2. **Directories:** `data_dir` (ciphertext + keys.json; created root-owned by compose) and `inbox_dir` (exchange
    folder, writable by the owner; compose does not create it, so it is never root-owned:
-   `install -d -m 2770 -o <owner> -g <group> <inbox_dir>`, e.g. group `austausch` on Lenovo1). Neither may be inside
+   `install -d -m 2770 -o <owner> -g <group> <inbox_dir>`, with a group shared by the owner and other writers). Neither may be inside
    another instance's dir.
 3. **Caddy route** (TLS; passkeys need https). Default: paths on an existing host (like /hindsight), no DNS.
    MCP and web get separate prefixes, because the MCP path needs OAuth and the web path must not have it:
