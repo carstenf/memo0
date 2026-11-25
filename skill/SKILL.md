@@ -56,7 +56,7 @@ One fact = one `fact_retain` call: 1-2 self-contained sentences with names, date
 ## Filing a document
 
 The PDF bytes never go through the chat. Two ways:
-- **Upload page:** the owner opens the unlocked page in Safari (Files/Share → upload form) and enters title, type and dates there.
+- **Upload page:** the owner opens the settings page in Safari (Files/Share → upload form) and enters title, type and dates there.
 - **Exchange folder:** the owner drops the PDF into the instance's exchange folder on the server; you call `docs_ingest_inbox(filename, title, type, valid_from, valid_to, note)`. memo0 stores it in the vault and deletes the source file after success (the reply says so). Until then the plaintext lies unencrypted in the exchange folder - file it promptly.
 
 Rules:
@@ -82,7 +82,7 @@ Passwords, PINs, TANs, API keys, full account or card numbers - in any store. If
 | `locked` + `unlock_url` | vault is locked | give the owner the URL; no retry loop |
 | `missing scope …` | not permitted for this client | tell the owner; no workaround |
 | `conflict` (wiki) | page changed since read | read again, merge, write again |
-| `fact store not set up` / `unavailable` / `error` | no LLM login yet, Hindsight down, or login invalid | answer from wiki/docs and say so; the owner saves or renews the login on the unlocked page (the reply names it) |
+| `fact store not set up` / `unavailable` / `error` | no LLM login yet, Hindsight down, or login invalid | answer from wiki/docs and say so; the owner saves or renews the login on the settings page (the reply names it) |
 | `already stored as …` | same PDF filed before | nothing to do |
 | `no file … in the exchange folder` | wrong filename or not yet dropped | ask the owner for the exact filename |
 | 401 | authentication failed | report as deployment problem; never send tokens yourself |
