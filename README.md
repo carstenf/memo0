@@ -25,9 +25,12 @@ Use the same `-p memo0-<name>` (and `MEMO0_CONFIG`) for every later `docker comp
   passkey is registered, the vault cannot be opened again: the data is gone, backups included (they are ciphertext).
   `keys.json` in data_dir is needed as well; back it up with the ciphertext.
 - Passkeys need https (`public_url` behind Caddy). Plain http works for the passphrase only (tests).
+  Local test without a proxy: `public_url = "http://127.0.0.1:<web_port>/"`; a trailing `/` makes no difference.
 - `public_url` may carry a path (`https://<host>/memo0-<name>-web/`, Caddy strips it): pages, forms and the cookie
   follow it. Caddy forms: `docs/host-steps.md`.
 - Lock by hand with the Lock button on the settings page; it also locks after `idle_minutes` without requests.
+  While locked, the web pages (`/wiki/`, `/docs`, `/settings`) answer HTTP 503 "Locked." with an Unlock link; a lock
+  ends all web sessions, so unlocking logs you in again.
 - After login the wiki opens (An Otter Wiki at `<public_url>/wiki/`, start page = its page index, same login). Its
   sidebar links **Einstellungen** (`<public_url>/settings`: upload, LLM login, passkey, Lock) and **Dokumente**
   (`<public_url>/docs`; each row opens the original PDF). While a page is open in the Otter editor, agents'
@@ -37,8 +40,9 @@ Use the same `-p memo0-<name>` (and `MEMO0_CONFIG`) for every later `docker comp
 
     docker compose -p memo0-<name> exec -T mcp memo0-admin token-add <client> <scope>...
 
-The vault must be unlocked. Scopes: `docs:r docs:w wiki:r wiki:w facts:r facts:w` (r = list/read/search,
-w = file/write/edit/remove; todos use `wiki:*`; `docs_remove` also needs `wiki:r` and `facts:r` for its holder check).
+It prints the token once on stdout; it cannot be shown again (only its hash is stored). The vault must be unlocked.
+Scopes: `docs:r docs:w wiki:r wiki:w facts:r facts:w` (r = list/read/search, w = file/write/edit/remove; todos use
+`wiki:*`; `docs_remove` also needs `wiki:r` and `facts:r` for its holder check).
 Unknown scopes are refused. There is no list or revoke command: tokens are stored by SHA-256 with their client name in
 `/data/plain/config/tokens.json` inside the `mcp` container; to revoke, delete that client's entry there (unlocked).
 
@@ -49,6 +53,11 @@ JSON-RPC; stateless (no session id). Agents normally use `node bridge/memo0-brid
 server; the token is injected by the HTTP proxy (OneCLI), so the agent never sees it.
 Locked: every request gets HTTP 503 `{"error": "locked", "unlock_url": "<public_url>"}` (also before auth). Through
 the bridge the call fails with `memo0: HTTP 503: locked, unlock at <public_url>`.
+
+## Teardown
+
+`docker compose -p memo0-<name> down -v` (same `MEMO0_CONFIG`), then remove `data_dir` with sudo (compose created it
+root-owned), only while `<data_dir>/plain` is not mounted (`mountpoint <data_dir>/plain`).
 
 ## Notes
 
