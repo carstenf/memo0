@@ -276,7 +276,7 @@ async def wiki(request: Request):
     try:
         up = await OTTER.send(req, stream=True)
     except httpx.HTTPError:
-        return page("<p>Wiki is starting, try again in a moment.</p>", 503)
+        return page("<p>Wiki is starting, this page reloads itself.</p>", 503, "<meta http-equiv=refresh content=3>")
     if (m := re.fullmatch(r"(.+)/save", rel)) and request.method == "POST" and up.status_code < 400:
         lock_file(m[1]).unlink(missing_ok=True)  # Otter's save (views.py:570)
     hdrs = [(k.encode(), v.encode()) for k, v in up.headers.multi_items() if k.lower() not in HOP]
