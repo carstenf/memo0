@@ -126,6 +126,7 @@ def test_a03_otter_view_todos_offen(unlocked):
                      expected_version=cur.get("version"))["ok"] is True
     r = inst.web.get("/wiki/todos/offen", auth=inst.auth())
     assert r.status_code == 200 and line[2:] in r.text  # rendered list item: text without "- "
+    assert inst.web.get("/wiki/todos/offen.md", auth=inst.auth()).status_code == 200
     for sep in "-_":  # uwsgi maps X_Otterwiki_* to the same CGI variable as X-Otterwiki-*
         forged = {f"x{sep}otterwiki{sep}{k}": v for k, v in (("name", "x"), ("email", "x@x"), ("permissions", "READ,WRITE,ADMIN"))}
         assert inst.web.get("/wiki/-/housekeeping/security-check", auth=inst.auth(), headers=forged).status_code == 403, sep
@@ -285,14 +286,7 @@ def test_a11_unlock_passphrase(inst):
 
 @pytest.mark.manual
 def test_a12_passkey_prf_unlock():
-    """Manual (owner, iPhone Safari), on the test instance behind Caddy TLS:
-    1. Open the test instance URL, unlock with the passphrase.
-    2. Tap "Register passkey", confirm with Face ID (iCloud Keychain).
-    3. Tap "Lock"; the page shows the locked state.
-    4. Reload, tap "Unlock with passkey", confirm with Face ID - do NOT enter the passphrase.
-    5. Expected: page shows "unlocked"; the chat's wiki_list on the test instance works.
-    6. Report iOS version and result to the builder.
-    """
+    """Manual (owner, iPhone Safari): steps in tests/MANUAL.md A12."""
     pytest.skip("manual: see docstring")
 
 
