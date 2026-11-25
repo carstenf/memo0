@@ -5,6 +5,9 @@ Agent rules: `skill/SKILL.md`. Host setup for a real instance (swap, ports, Cadd
 
 ## Start
 
+Required before real documents go in: the host has encrypted swap or no swap (zram, an encrypted swap partition, or
+none); the owner decides this at install. See `docs/host-steps.md` step 1.
+
     cp config.example.toml /srv/memo0-<name>/memo0.toml          # edit name, data_dir, inbox_dir, ports, public_url
     install -d -m 2770 -o <owner> -g <group> <inbox_dir>          # exchange folder, owned by you (compose does not create it)
     cd <repo root>
