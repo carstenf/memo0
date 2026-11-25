@@ -196,6 +196,23 @@ def wiki_write(path: str, content: str, expected_version: str | None = None) -> 
     return {"ok": True, "path": path, "version": blob_version(data)}
 
 
+@mcp.tool()
+def wiki_delete(path: str, expected_version: str) -> dict[str, Any]:
+    """Delete a page (one git commit; git history keeps it). Needs expected_version from wiki_read."""
+    require("wiki:w")
+    full = safe_path(path)
+    if not full.is_file():
+        raise ValueError("page not found")
+    if editing(path):
+        return {"ok": False, "error": EDITING}
+    current = blob_version(full.read_bytes())
+    if expected_version != current:
+        return {"ok": False, "conflict": True, "current_version": current, "hint": "read the page again"}
+    full.unlink()
+    commit(f"wiki_delete {path}", path)
+    return {"ok": True, "path": path}
+
+
 # --- Facts: Hindsight of this stack (Postgres in the vault) ---
 
 

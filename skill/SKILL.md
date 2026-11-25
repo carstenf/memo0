@@ -10,7 +10,7 @@ One memo0 instance = one encrypted vault with four stores, reached through its M
 | Store | Holds | Behaviour | Tools |
 |---|---|---|---|
 | **Docs** | immutable sources: contracts, policies, notices, invoices, certificates | never edited; a new version is a new document that replaces the old one | `docs_list`, `docs_search`, `docs_read`, `docs_page_image`, `docs_set_meta`, `docs_ingest_inbox`, `docs_remove` |
-| **Wiki** | mutable long-form knowledge: research, overviews, plans | one current page per topic, revised in place; git keeps history | `wiki_list`, `wiki_read`, `wiki_search`, `wiki_write` |
+| **Wiki** | mutable long-form knowledge: research, overviews, plans | one current page per topic, revised in place; git keeps history | `wiki_list`, `wiki_read`, `wiki_search`, `wiki_write`, `wiki_delete` |
 | **Todos** | open items per project | wiki pages `todos/<project>.md`, index `todos/offen.md` | `todo_list`, `todo_add`, `todo_done` |
 | **Facts** | short statements: decisions, dates, status, preferences, pointers | fastest entry point; a change is a new fact | `fact_recall`, `fact_retain`, `fact_edit`, `fact_forget` |
 
@@ -44,6 +44,7 @@ One fact = one `fact_retain` call: 1-2 self-contained sentences with names, date
 3. First line `Stand: YYYY-MM-DD`. List sources (URLs, `memo0://doc/<doc_id>` + page).
 4. Paths: lowercase `topic/sub-topic.md`; letters, digits, `-`, `_`, `/`.
 5. New page → pointer fact `"<one-sentence summary> - see memo0://wiki/<path>"`.
+6. `wiki_delete(path, expected_version)` only after the owner confirmed this page.
 
 ## Todos (rules)
 
