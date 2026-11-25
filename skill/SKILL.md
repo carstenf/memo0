@@ -19,8 +19,7 @@ Ask: **can this become outdated?** No, it is an original source → Docs. Yes an
 ## Locked instance
 
 The vault is encrypted and locks itself after the configured idle time. While locked every call fails with HTTP 503 `locked` (bridge: `memo0: HTTP 503: locked, unlock at <unlock_url>`). Then:
-- tell the owner: "memo0 is locked - unlock here: <unlock_url>" (passphrase or passkey in Safari);
-- do not retry in a loop; continue once unlocked;
+- tell the owner: "memo0 is locked - unlock here: <unlock_url>" (passphrase or passkey in Safari).
 
 ## Answering a question
 
@@ -44,7 +43,7 @@ One fact = one `fact_retain` call: 1-2 self-contained sentences with names, date
 3. First line `Stand: YYYY-MM-DD`. List sources (URLs, `memo0://doc/<doc_id>` + page).
 4. Paths: lowercase `topic/sub-topic.md`; letters, digits, `-`, `_`, `/`.
 5. New page → pointer fact `"<one-sentence summary> - see memo0://wiki/<path>"`.
-6. `wiki_delete(path, expected_version)` only after the owner confirmed this page.
+6. Delete only after the owner confirmed the page: `wiki_delete(path, expected_version)`; then `fact_forget` its pointer fact. Todo pages: `todo_done` only.
 
 ## Todos (rules)
 
@@ -82,7 +81,6 @@ Passwords, PINs, TANs, API keys, full account or card numbers - in any store. If
 |---|---|---|
 | `locked` + `unlock_url` | vault is locked | give the owner the URL; no retry loop |
 | `missing scope …` | not permitted for this client | tell the owner; no workaround |
-| `conflict` (wiki) | page changed since read | read again, merge, write again |
 | `fact store not set up` / `unavailable` / `error` | no LLM login yet, Hindsight down, or login invalid | answer from wiki/docs and say so; the owner saves or renews the login on the settings page (the reply names it) |
 | `already stored as …` | same PDF filed before | nothing to do |
 | `no file … in the exchange folder` | wrong filename or not yet dropped | ask the owner for the exact filename |
