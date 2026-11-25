@@ -1,7 +1,7 @@
-"""memo0 acceptance cases A1-A20 + A3b (PRD v1 section 5), one test per case, in PRD order.
+"""memo0 acceptance cases A1-A21 + A3b (PRD v1 section 5), one test per case, in PRD order.
 
 Run: MEMO0_TESTDATA=<test vault root> .venv/bin/pytest tests -m "not manual"
-A10 checks for markers collected by the tests before it, so run the file in order. A19/A20 run before A17
+A10 checks for markers collected by the tests before it, so run the file in order. A19-A21 run before A17
 (the mcp restart there ends the web session).
 """
 import base64
@@ -469,6 +469,27 @@ def test_a20_owner_edit_lock(unlocked):
     aged = inst.sh("mcp", 'cd "$MEMO0_VAULT/otter/locks" && ls | grep -c . && touch -d "@$(( $(date +%s) - 1860 ))" *')
     assert int(aged.split()[0]) >= 1
     assert inst.call("wiki_write", path=path, content="after expiry\n", expected_version=v)["ok"] is True
+
+
+def test_a21_wiki_delete(unlocked):
+    inst, name = unlocked, f"tests/{uid('a21-')}"
+    path = name + ".md"
+    v = inst.call("wiki_write", path=path, content="to delete\n")["version"]
+    assert inst.web.get(f"/wiki/{name}", auth=inst.auth()).status_code == 200
+    n = inst.wiki_commits()
+    stale = inst.call("wiki_delete", path=path, expected_version="0" * 40)
+    assert stale["ok"] is False and stale["conflict"] is True and stale["current_version"] == v
+    owner = httpx.Client(base_url=inst.cfg["public_url"], cookies={"memo0_session": inst.session}, timeout=60)
+    assert owner.get(f"/wiki/{name}/edit").status_code == 200
+    assert "being edited by the owner" in inst.rpc("wiki_delete", path=path, expected_version=v).text
+    assert inst.wiki_commits() == n and inst.call("wiki_read", path=path)["exists"] is True
+    inst.sh("mcp", 'cd "$MEMO0_VAULT/otter/locks" && touch -d "@$(( $(date +%s) - 1860 ))" *')
+    assert inst.call("wiki_delete", path=path, expected_version=v)["ok"] is True
+    assert inst.wiki_commits() == n + 1 and path not in inst.call("wiki_list", prefix="tests/")
+    assert inst.call("wiki_read", path=path)["exists"] is False
+    assert inst.web.get(f"/wiki/{name}", auth=inst.auth()).status_code == 404
+    assert inst.sh("mcp", f'git -C "$MEMO0_VAULT/wiki" show HEAD~1:{path}') == "to delete\n"
+    assert "not found" in inst.rpc("wiki_delete", path=path, expected_version=v).text
 
 
 def restart_count(inst, service: str) -> int:
