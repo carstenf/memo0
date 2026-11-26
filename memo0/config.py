@@ -10,6 +10,7 @@ CTL = Path("/ctl")                         # vault controller FIFO + state, shar
 INBOX = Path("/inbox")
 WIKI = PLAIN / "wiki"
 TOKENS = PLAIN / "config" / "tokens.json"
+SETTINGS = PLAIN / "config" / "settings.json"   # owner settings from the settings page (idle_minutes), only inside the vault
 LLM_KEY = PLAIN / "config" / "llm_key"           # Hindsight LLM credential (OpenAI key or Claude Code token), only inside the vault
 DOC_TYPES = tuple(CFG["doc_types"])
 HINDSIGHT_URL = "http://hindsight:8888"

@@ -2,7 +2,7 @@
 and MCP on :8081.
 
 The web view uses a session cookie set by setup/unlock (no Basic auth). Idle lock: no MCP or web request
-(except /status) for idle_minutes -> lock.
+(except /status) for idle_minutes -> lock (0 = never; the settings page value beats memo0.toml).
 """
 import asyncio
 import base64
@@ -27,7 +27,7 @@ from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Re
 from starlette.routing import Route
 
 from . import docs, keys, todos  # noqa: F401 (todos registers the todo tools)
-from .config import CFG, HINDSIGHT_URL, KEYS, LLM_KEY, PLAIN, TOKENS, WIKI
+from .config import CFG, HINDSIGHT_URL, KEYS, LLM_KEY, PLAIN, SETTINGS, TOKENS, WIKI
 from .mcp import LAST_ACTIVITY, auth_wrapper, lock_file, mcp, vault_unlocked, write_file
 
 COOKIE = "memo0_session"
@@ -64,6 +64,14 @@ CRED_FORM = (f"<form method=post action={P}/claude-login><button>Claude Code log
 def save_llm_key(key: str):
     """Stored only inside the vault; Hindsight reads it from there while unlocked (restarts on change)."""
     write_file(LLM_KEY, key.strip().encode())
+
+
+def idle_minutes() -> int:
+    """Saved on the settings page (in the vault), else memo0.toml's default; 0 = never."""
+    try:
+        return int(json.loads(SETTINGS.read_text())["idle_minutes"])
+    except (OSError, ValueError, KeyError):
+        return CFG["idle_minutes"]
 
 
 def authed(request: Request) -> bool:
@@ -138,7 +146,9 @@ async def settings(request: Request):
                     "<input name=replaces placeholder='replaces doc_id'><input name=note placeholder=Note>"
                     "<button>Upload PDF</button></form>" + CRED_FORM
                     + "<p><input type=password id=pkpass placeholder=Passphrase><button id=pkreg>Register passkey"
-                    f"</button></p><form method=post action={P}/lock><button>Lock</button></form>" + PASSKEY_MSG)
+                    f"</button></p><form method=post action={P}/settings/idle><input name=idle_minutes inputmode=numeric "
+                    f'value="{idle_minutes()}"><button>Lock after N minutes (0 = never)</button></form>'
+                    f"<form method=post action={P}/lock><button>Lock</button></form>" + PASSKEY_MSG)
 
 
 async def setup(request: Request):
@@ -203,6 +213,16 @@ async def lock(request: Request):
         return r
     await vault_cmd("lock")
     return page("<p>Locked.</p>")
+
+
+async def set_idle(request: Request):
+    if r := refuse(request):
+        return r
+    v = str((await request.form()).get("idle_minutes", "")).strip() or "0"
+    if not v.isdigit():
+        return page(f"<p>Whole minutes, 0 = never.</p><p><a href={P}/settings>Back</a></p>", 400)
+    write_file(SETTINGS, json.dumps({"idle_minutes": int(v)}).encode())
+    return page(f"<p>Saved: {'never' if v == '0' else f'lock after {int(v)} min'}.</p><p><a href={P}/settings>Continue</a></p>")
 
 
 async def llm_key(request: Request):
@@ -341,7 +361,8 @@ def track(app):
 
 
 web = Starlette(routes=[
-    Route("/", home), Route("/settings", settings), Route("/setup", setup, methods=["POST"]), Route("/unlock", unlock, methods=["POST"]),
+    Route("/", home), Route("/settings", settings), Route("/settings/idle", set_idle, methods=["POST"]),
+    Route("/setup", setup, methods=["POST"]), Route("/unlock", unlock, methods=["POST"]),
     Route("/lock", lock, methods=["POST"]), Route("/status", status),
     Route("/wiki/{path:path}", wiki, methods=["GET", "POST"]), Route("/docs", documents),
     Route("/docs/{doc_id}", documents),
@@ -355,7 +376,7 @@ web = Starlette(routes=[
 async def idle_lock():
     while True:
         await asyncio.sleep(10)
-        if vault_unlocked() and time.time() - LAST_ACTIVITY[0] > CFG["idle_minutes"] * 60:
+        if vault_unlocked() and (m := idle_minutes()) and time.time() - LAST_ACTIVITY[0] > m * 60:
             await vault_cmd("lock")
 
 

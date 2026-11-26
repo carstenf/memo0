@@ -31,7 +31,8 @@ Use the same `-p memo0-<name>` (and `MEMO0_CONFIG`) for every later `docker comp
   Local test without a proxy: `public_url = "http://127.0.0.1:<web_port>/"`; a trailing `/` makes no difference.
 - `public_url` may carry a path (`https://<host>/memo0-<name>-web/`, Caddy strips it): pages, forms and the cookie
   follow it. Caddy forms: `docs/host-steps.md`.
-- Lock by hand with the Lock button on the settings page; it also locks after `idle_minutes` without requests.
+- Lock by hand with the Lock button on the settings page; it also locks after `idle_minutes` without requests
+  (0 = never). The settings page sets this value (stored in the vault, applies at once); memo0.toml's value is the default until then.
   While locked, the web pages (`/wiki/`, `/docs`, `/settings`) answer HTTP 503 "Locked." with an Unlock link; a lock
   ends all web sessions, so unlocking logs you in again.
 - After login the wiki opens (An Otter Wiki at `<public_url>/wiki/`, start page = its page index, same login). Its
