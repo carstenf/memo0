@@ -492,7 +492,7 @@ def test_a21_wiki_delete(unlocked):
     assert "not found" in inst.rpc("wiki_delete", path=path, expected_version=v).text
 
 
-# --- A22-A24 (v1.1): idle lock on the settings page, mcp_path -------------------------------------
+# --- A22-A24 (v1.1): idle lock on the settings page, /<name>/mcp ----------------------------------
 
 def set_idle(inst, value: str, auth=True) -> httpx.Response:
     return inst.web.post("/settings/idle", data={"idle_minutes": value}, auth=inst.auth() if auth else None)
@@ -539,18 +539,16 @@ def test_a23_idle_zero_in_toml_never_locks(inst2):
 
 
 def test_a24_mcp_path(inst2):
+    """Every instance also answers at the fixed path /<name>/mcp (no mcp_path setting)."""
     if inst2.status()["state"] != "unlocked":
         assert inst2.unlock().status_code == 200
     default = inst2.mcp_url
-    restart_mcp(inst2, mcp_path="/m1/mcp")
     try:
-        assert inst2.rpc("wiki_list").status_code == 404
-        inst2.mcp_url = default.removesuffix("/mcp") + "/m1/mcp"
-        assert inst2.rpc("wiki_list").status_code == 200
+        for path, code in ((f"/{inst2.cfg['name']}/mcp", 200), ("/mcp", 200), ("/other/mcp", 404)):
+            inst2.mcp_url = default.removesuffix("/mcp") + path
+            assert inst2.rpc("wiki_list").status_code == code, path
     finally:
         inst2.mcp_url = default
-    restart_mcp(inst2, mcp_path=None)
-    assert inst2.rpc("wiki_list").status_code == 200
 
 
 def restart_count(inst, service: str) -> int:
