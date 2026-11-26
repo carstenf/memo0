@@ -515,6 +515,8 @@ def auth_wrapper(app):
                                    [(b"www-authenticate", b'Bearer realm="memo0"')])
         LAST_ACTIVITY[0] = time.time()
         t1, t2 = _client.set(found[0]), _scopes.set(found[1])
+        if scope["path"] == f"/{CFG['name']}/mcp":  # fixed per-instance path, unique behind OneCLI
+            scope = {**scope, "path": "/mcp"}
         try:
             return await app(scope, receive, send)
         finally:

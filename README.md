@@ -47,6 +47,8 @@ Use the same `-p memo0-<name>` (and `MEMO0_CONFIG`) for every later `docker comp
 It prints the token once on stdout; it cannot be shown again (only its hash is stored). The vault must be unlocked.
 Scopes: `docs:r docs:w wiki:r wiki:w facts:r facts:w` (r = list/read/search, w = file/write/edit/remove; todos use
 `wiki:*`; `docs_remove` also needs `wiki:r` and `facts:r` for its holder check).
+Every instance also answers at `/<name>/mcp` (`name` from memo0.toml). A local agent behind OneCLI uses that path:
+OneCLI matches host names and paths, not ports, and `/mcp` is shared by other services.
 Unknown scopes are refused. There is no list or revoke command: tokens are stored by SHA-256 with their client name in
 `/data/plain/config/tokens.json` inside the `mcp` container; to revoke, delete that client's entry there (unlocked).
 
