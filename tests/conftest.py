@@ -14,7 +14,9 @@ Contract the implementation must meet (all tests rely on it):
   session: page /wiki/<p> = wiki file <p>.md, editor GET /wiki/<p>/edit, save POST /wiki/<p>/save
   (csrf_token from the editor, content, commit). Edit locks: one file per page under
   $MEMO0_VAULT/otter/locks/, age by mtime.
-- MCP (port mcp_port, path /mcp): stateless JSON-RPC, bearer token. Locked: HTTP 503
+- Idle lock (v1.1): GET /settings shows an input idle_minutes with value="<current>"; POST /settings/idle
+  (idle_minutes, 0 or empty = never) needs the session; stored in the vault; memo0.toml idle_minutes (0 = never) is the default.
+- MCP (port mcp_port, path mcp_path, default /mcp): stateless JSON-RPC, bearer token. Locked: HTTP 503
   {"error": "locked", "unlock_url": public_url}.
 - Tokens: `docker compose exec -T mcp memo0-admin token-add <client> <scope>...` prints the token.
 - Inside `mcp`, $MEMO0_VAULT is the plaintext vault root and $MEMO0_VAULT/wiki the wiki git repo.

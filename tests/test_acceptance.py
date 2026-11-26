@@ -1,7 +1,7 @@
-"""memo0 acceptance cases A1-A21 + A3b (PRD v1 section 5), one test per case, in PRD order.
+"""memo0 acceptance cases A1-A24 + A3b (PRD v1.1 section 5), one test per case, in PRD order.
 
 Run: MEMO0_TESTDATA=<test vault root> .venv/bin/pytest tests -m "not manual"
-A10 checks for markers collected by the tests before it, so run the file in order. A19-A21 run before A17
+A10 checks for markers collected by the tests before it, so run the file in order. A19-A24 run before A17
 (the mcp restart there ends the web session).
 """
 import base64
@@ -26,7 +26,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
 from conftest import (REPO, START, Stack, b64d, instance_config, llm_key, scanned_page_pdf, vault_root,
-                      text_pdf, toml_line, uid)
+                      text_pdf, toml_line, uid, write_toml)
 
 MARKERS: list[str] = [k for k in [llm_key()] if k]  # titles, queries, secrets: never in a log or on disk in plaintext
 
@@ -490,6 +490,67 @@ def test_a21_wiki_delete(unlocked):
     assert inst.web.get(f"/wiki/{name}", auth=inst.auth()).status_code == 404
     assert inst.sh("mcp", f'git -C "$MEMO0_VAULT/wiki" show HEAD~1:{path}') == "to delete\n"
     assert "not found" in inst.rpc("wiki_delete", path=path, expected_version=v).text
+
+
+# --- A22-A24 (v1.1): idle lock on the settings page, mcp_path -------------------------------------
+
+def set_idle(inst, value: str, auth=True) -> httpx.Response:
+    return inst.web.post("/settings/idle", data={"idle_minutes": value}, auth=inst.auth() if auth else None)
+
+
+def shown_idle(inst) -> str:
+    r = inst.web.get("/settings", auth=inst.auth())
+    assert r.status_code == 200, r.text
+    return re.search(r'name="?idle_minutes"?[^>]*value="([^"]*)"', r.text)[1]
+
+
+def restart_mcp(inst, **cfg):
+    """New memo0.toml values (None removes a key), then restart the mcp service (the vault stays unlocked)."""
+    inst.cfg.update(cfg)
+    write_toml(inst.cfg_path, {k: v for k, v in inst.cfg.items() if v is not None})
+    inst.compose("restart", "mcp")
+    inst.wait(lambda: inst.web.get("/status").status_code == 200, 60)
+
+
+@pytest.mark.slow
+def test_a22_idle_lock_settings_page(unlocked):
+    inst, idle = unlocked, 2 * 60 + 60  # N = 2 min (the toml default of the test instance is also 2)
+    before = shown_idle(inst)
+    assert set_idle(inst, "0", auth=False).status_code == 401 and shown_idle(inst) == before
+    assert set_idle(inst, "").status_code == 200 and shown_idle(inst) in ("", "0")  # empty = never
+    restart_mcp(inst)
+    assert inst.unlock().status_code == 200  # the restart ended the web session; the vault stayed unlocked
+    time.sleep(idle)  # no request of any kind in between
+    assert inst.status()["state"] == "unlocked" and inst.rpc("wiki_list").status_code == 200
+    assert set_idle(inst, "2").status_code == 200 and shown_idle(inst) == "2"
+    time.sleep(idle)
+    assert inst.status()["state"] == "locked" and inst.rpc("wiki_list").status_code == 503
+    assert inst.unlock().status_code == 200
+    inst.wait_ready()
+
+
+@pytest.mark.slow
+def test_a23_idle_zero_in_toml_never_locks(inst2):
+    restart_mcp(inst2, idle_minutes=0)  # nothing saved on inst2's settings page
+    if inst2.status()["state"] != "unlocked":
+        assert inst2.unlock().status_code == 200
+    time.sleep(2 * 60 + 60)
+    assert inst2.status()["state"] == "unlocked" and inst2.rpc("wiki_list").status_code == 200
+
+
+def test_a24_mcp_path(inst2):
+    if inst2.status()["state"] != "unlocked":
+        assert inst2.unlock().status_code == 200
+    default = inst2.mcp_url
+    restart_mcp(inst2, mcp_path="/m1/mcp")
+    try:
+        assert inst2.rpc("wiki_list").status_code == 404
+        inst2.mcp_url = default.removesuffix("/mcp") + "/m1/mcp"
+        assert inst2.rpc("wiki_list").status_code == 200
+    finally:
+        inst2.mcp_url = default
+    restart_mcp(inst2, mcp_path=None)
+    assert inst2.rpc("wiki_list").status_code == 200
 
 
 def restart_count(inst, service: str) -> int:
