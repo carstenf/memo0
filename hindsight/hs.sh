@@ -12,7 +12,8 @@ while true; do
   # listen only on the `back` address: the source address towards mcp (the only network both share)
   ip=$(/app/api/.venv/bin/python3 -c 'import socket as s; u = s.socket(2, 2); u.connect((s.gethostbyname("mcp"), 9))
 print(u.getsockname()[0])') || { sleep 1; continue; }
-  HINDSIGHT_API_HOST=$ip HINDSIGHT_API_LLM_API_KEY=$key HOME=/home/hindsight \
+  # start-all.sh checks health there too, else it exits after 300 s and leaves the API running without a parent
+  HINDSIGHT_API_HOST=$ip HINDSIGHT_API_HEALTH_URL=http://$ip:8888/health HINDSIGHT_API_LLM_API_KEY=$key HOME=/home/hindsight \
     setpriv --reuid=hindsight --regid=hindsight --init-groups /app/start-all.sh & pid=$!
   # stop on lock, on exit, or when a new key was saved
   while [ "$(cat /ctl/state)" = unlocked ] && kill -0 $pid 2>/dev/null && [ "$(cat $K 2>/dev/null)" = "$key" ]; do sleep 1; done
