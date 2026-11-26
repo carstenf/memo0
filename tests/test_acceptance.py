@@ -523,8 +523,15 @@ def test_a22_idle_lock_settings_page(unlocked):
     time.sleep(idle)  # no request of any kind in between
     assert inst.status()["state"] == "unlocked" and inst.rpc("wiki_list").status_code == 200
     assert set_idle(inst, "2").status_code == 200 and shown_idle(inst) == "2"
-    time.sleep(idle)
-    assert inst.status()["state"] == "locked" and inst.rpc("wiki_list").status_code == 503
+    for req, state in ((lambda: inst.rpc("wiki_list"), "unlocked"),  # only this kind of request for longer than N
+                       (lambda: inst.web.get("/wiki/", auth=inst.auth()), "unlocked"),
+                       (lambda: inst.web.get("/"), "locked")):  # login page without a session does not count
+        t0 = time.time()
+        while time.time() - t0 < idle:
+            req()
+            time.sleep(20)
+        assert inst.status()["state"] == state
+    assert inst.rpc("wiki_list").status_code == 503
     assert inst.unlock().status_code == 200
     inst.wait_ready()
 
