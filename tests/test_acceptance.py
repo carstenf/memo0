@@ -574,8 +574,9 @@ def test_hindsight_new_key_and_lock_leave_no_old_api(unlocked):
         time.sleep(20)
     pids = inst.sh("hindsight", API).split()
     assert len(pids) == 1 and int(inst.sh("hindsight", f"ps -o etimes= -p {pids[0]}")) < time.time() - t0 + 5
-    assert inst.sh("hindsight", f"tr '\\0' '\\n' </proc/{pids[0]}/environ | grep -qxF "
-                   f'"HINDSIGHT_API_LLM_API_KEY=$(cat /data/plain/config/llm_key)" && echo new').strip() == "new"
+    env = inst.compose("exec", "-T", "-u", "hindsight", "hindsight", "sh", "-c",  # root here may not read another uid's environ
+                       f"tr '\\0' '\\n' </proc/{pids[0]}/environ | sed -n 's/^HINDSIGHT_API_LLM_API_KEY=//p' | tr -d '\\n' | sha256sum").stdout
+    assert env == inst.sh("hindsight", "tr -d '\\n' </data/plain/config/llm_key | sha256sum")  # new key in use (hashes only)
     assert "cannot bind" not in inst.compose("logs", "--no-color", "--since", since, "hindsight").stdout
     inst.lock()
     inst.wait(lambda: inst.sh("hindsight", API).strip() == "", 60)
