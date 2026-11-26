@@ -354,7 +354,7 @@ async def upload(request: Request):
 
 def track(app):
     async def wrapped(scope, receive, send):
-        if scope["type"] == "http" and scope["path"] != "/status":
+        if scope["type"] == "http" and scope["path"] != "/status" and authed(Request(scope)):
             LAST_ACTIVITY[0] = time.time()
         await app(scope, receive, send)
     return wrapped

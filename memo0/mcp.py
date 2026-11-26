@@ -36,7 +36,7 @@ def lock_file(page: str) -> Path:
 def editing(*paths: str) -> bool:
     """One of the pages is open in the owner's Otter editor (lock younger than 30 min)."""
     return any((f := lock_file(p)).exists() and time.time() - f.stat().st_mtime < 1800 for p in paths)
-LAST_ACTIVITY = [time.time()]  # MCP and web requests (not /status) push the idle lock back
+LAST_ACTIVITY = [time.time()]  # valid-token MCP calls and web requests with a session (not /status) push the idle lock back
 
 _client = contextvars.ContextVar("client", default=None)
 _scopes = contextvars.ContextVar("scopes", default=frozenset())
