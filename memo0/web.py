@@ -2,7 +2,7 @@
 and MCP on :8081.
 
 The web view uses a session cookie set by setup/unlock (no Basic auth). Idle lock: no MCP or web request
-(except /status) for idle_minutes -> lock (0 = never; the settings page value beats memo0.toml).
+(except /status) for idle_minutes -> lock.
 """
 import asyncio
 import base64
@@ -219,10 +219,10 @@ async def set_idle(request: Request):
     if r := refuse(request):
         return r
     v = str((await request.form()).get("idle_minutes", "")).strip() or "0"
-    if not v.isdigit():
+    if not v.isdecimal():
         return page(f"<p>Whole minutes, 0 = never.</p><p><a href={P}/settings>Back</a></p>", 400)
-    write_file(SETTINGS, json.dumps({"idle_minutes": int(v)}).encode())
-    return page(f"<p>Saved: {'never' if v == '0' else f'lock after {int(v)} min'}.</p><p><a href={P}/settings>Continue</a></p>")
+    write_file(SETTINGS, json.dumps({"idle_minutes": (n := int(v))}).encode())
+    return page(f"<p>Saved: {f'lock after {n} min' if n else 'never'}.</p><p><a href={P}/settings>Continue</a></p>")
 
 
 async def llm_key(request: Request):

@@ -1,5 +1,5 @@
 # memo0 instance config: copy to memo0.toml (or point $MEMO0_CONFIG at it). One file per instance.
-# Read by compose (binds, ports) and by the memo0 service; keys are flat `key = value` lines.
+# Read by compose (binds, ports) and by the memo0 service; keys are flat `key = value` lines. After a change: README "Start".
 name = "general"
 data_dir = "/srv/memo0-general/vault"        # gocryptfs ciphertext + keys.json (host path)
 inbox_dir = "/srv/austausch/memo0-general"   # exchange folder for docs_ingest_inbox (host path)

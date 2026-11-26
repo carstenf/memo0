@@ -15,6 +15,9 @@ none); the owner decides this at install. See `docs/host-steps.md` step 1.
 
 Run from the repo root; `compose.yaml` includes `stack.yaml`. Without `MEMO0_CONFIG` it reads `./memo0.toml`.
 Use the same `-p memo0-<name>` (and `MEMO0_CONFIG`) for every later `docker compose` command of this instance.
+A memo0.toml change applies after `docker compose -p memo0-<name> restart mcp` (the vault stays unlocked, web sessions
+end); values compose uses too (`bind`, ports, `data_dir`, `inbox_dir`, `public_url`, `llm_provider`, `llm_model`) need
+`up -d` before that restart.
 
 ## First run (Safari, `public_url`)
 
@@ -32,7 +35,13 @@ Use the same `-p memo0-<name>` (and `MEMO0_CONFIG`) for every later `docker comp
 - `public_url` may carry a path (`https://<host>/memo0-<name>-web/`, Caddy strips it): pages, forms and the cookie
   follow it. Caddy forms: `docs/host-steps.md`.
 - Lock by hand with the Lock button on the settings page; it also locks after `idle_minutes` without requests
-  (0 = never). The settings page sets this value (stored in the vault, applies at once); memo0.toml's value is the default until then.
+  (0 = no idle lock). Requests that count: every web request except `/status` (with or without login) and every MCP
+  call with a valid token. The settings page field shows the value in force; type minutes, press "Lock after N
+  minutes (0 = never)". The saved value is stored in the vault, applies at once and wins over memo0.toml until
+  another value is saved; there is no button back to the memo0.toml value (deleting `/data/plain/config/settings.json`
+  in the `mcp` container, unlocked, does that).
+  The vault also locks when its `vault` container stops or restarts (host reboot, `docker compose ... down`/`stop`):
+  then unlock again; `idle_minutes = 0` does not prevent that. `restart mcp` does not lock.
   While locked, the web pages (`/wiki/`, `/docs`, `/settings`) answer HTTP 503 "Locked." with an Unlock link; a lock
   ends all web sessions, so unlocking logs you in again.
 - After login the wiki opens (An Otter Wiki at `<public_url>/wiki/`, start page = its page index, same login). Its
@@ -44,18 +53,17 @@ Use the same `-p memo0-<name>` (and `MEMO0_CONFIG`) for every later `docker comp
 
     docker compose -p memo0-<name> exec -T mcp memo0-admin token-add <client> <scope>...
 
-It prints the token once on stdout; it cannot be shown again (only its hash is stored). The vault must be unlocked.
+It prints the token once on stdout; it cannot be shown again. The vault must be unlocked.
 Scopes: `docs:r docs:w wiki:r wiki:w facts:r facts:w` (r = list/read/search, w = file/write/edit/remove; todos use
 `wiki:*`; `docs_remove` also needs `wiki:r` and `facts:r` for its holder check).
-Every instance also answers at `/<name>/mcp` (`name` from memo0.toml). A local agent behind OneCLI uses that path:
-OneCLI matches host names and paths, not ports, and `/mcp` is shared by other services.
 Unknown scopes are refused. There is no list or revoke command: tokens are stored by SHA-256 with their client name in
 `/data/plain/config/tokens.json` inside the `mcp` container; to revoke, delete that client's entry there (unlocked).
 
 ## MCP
 
-`POST <bind>:<mcp_port>/mcp` with `Authorization: Bearer <token>`, `Accept: application/json, text/event-stream`,
-JSON-RPC; stateless (no session id). Agents normally use `node bridge/memo0-bridge.mjs <mcp url>` as a stdio MCP
+`POST http://<bind>:<mcp_port>/mcp` (also `/<name>/mcp`, `name` from memo0.toml; agents behind OneCLI use that
+one, see `docs/host-steps.md` step 5) with `Authorization: Bearer <token>`,
+`Accept: application/json, text/event-stream`, JSON-RPC; stateless (no session id). Agents normally use `node bridge/memo0-bridge.mjs <mcp url>` as a stdio MCP
 server; the token is injected by the HTTP proxy (OneCLI), so the agent never sees it.
 Locked: every request gets HTTP 503 `{"error": "locked", "unlock_url": "<public_url>"}` (also before auth). Through
 the bridge the call fails with `memo0: HTTP 503: locked, unlock at <public_url>`.

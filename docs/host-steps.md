@@ -87,5 +87,7 @@ reachable and keep plaintext off the host disk. Run them once per host or per in
    Deleted documents stay in these backups until they rotate out (docs_remove says so).
 5. **Agents:** one token per client (`docker compose -p memo0-<name> exec -T mcp memo0-admin token-add <client>
    <scope>...`), stored in OneCLI, used through bridge/memo0-bridge.mjs.
-   A local agent uses the MCP URL `<bind>:<mcp_port>/<name>/mcp`: OneCLI matches host names and paths, not ports,
-   and `/mcp` is shared by other services.
+   A local agent uses the MCP URL `http://<bind>:<mcp_port>/<name>/mcp`: OneCLI matches host names and paths, not
+   ports, and `/mcp` is shared by other services. OneCLI secret: host `<bind>`, path `/<name>/mcp*`, header
+   `Authorization`, value `Bearer {value}` (the token). The bridge sends every request to the proxy in `HTTP_PROXY`
+   (the OneCLI gateway; plain HTTP with the full URL, no CONNECT; user:password in it becomes Proxy-Authorization).
