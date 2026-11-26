@@ -558,6 +558,29 @@ def test_a24_mcp_path(inst2):
         inst2.mcp_url = default
 
 
+API = "pgrep -u hindsight -f hindsight-api"
+
+
+@pytest.mark.slow
+def test_hindsight_new_key_and_lock_leave_no_old_api(unlocked):
+    """Bug fix round 18: after a new key one API with that key, also past start-all's 300 s health wait; none after lock."""
+    inst = unlocked
+    for key in ("memo0-test-other-key", llm_key()):
+        assert inst.web.post("/llm-key", data={"llm_key": key}, auth=inst.auth()).status_code == 200
+        time.sleep(5)
+    t0, since = time.time(), time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 5))
+    while time.time() - t0 < 330:
+        inst.rpc("wiki_list")  # keeps the 2-min idle lock away
+        time.sleep(20)
+    pids = inst.sh("hindsight", API).split()
+    assert len(pids) == 1 and int(inst.sh("hindsight", f"ps -o etimes= -p {pids[0]}")) < time.time() - t0 + 5
+    assert inst.sh("hindsight", f"tr '\\0' '\\n' </proc/{pids[0]}/environ | grep -qxF "
+                   f'"HINDSIGHT_API_LLM_API_KEY=$(cat /data/plain/config/llm_key)" && echo new').strip() == "new"
+    assert "cannot bind" not in inst.compose("logs", "--no-color", "--since", since, "hindsight").stdout
+    inst.lock()
+    inst.wait(lambda: inst.sh("hindsight", API).strip() == "", 60)
+
+
 def restart_count(inst, service: str) -> int:
     cid = inst.compose("ps", "-q", service).stdout.strip()
     return int(subprocess.run(["docker", "inspect", "-f", "{{.RestartCount}}", cid],
