@@ -8,6 +8,6 @@ web_port = 13110
 mcp_port = 13111
 llm_provider = "claude-code"                 # Hindsight fact extraction: "claude-code" (Pro/Max login) or "openai" (API key)
 llm_model = "claude-sonnet-5-5"              # with openai: e.g. "gpt-4o-mini"
-idle_minutes = 30                            # lock after N minutes without requests, 0 = never; default until set on the settings page
+idle_minutes = 30                            # lock after N minutes without logged-in web or valid-token MCP requests, 0 = never; default until set on the settings page
 public_url = "https://memo0.example.internal"         # unlock page as seen by the browser (locked replies point here)
 doc_types = ["policy", "contract", "agreement", "notice", "invoice", "certificate", "other"]

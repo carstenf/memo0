@@ -14,10 +14,14 @@ none); the owner decides this at install. See `docs/host-steps.md` step 1.
     MEMO0_CONFIG=/srv/memo0-<name>/memo0.toml docker compose -p memo0-<name> up -d --build
 
 Run from the repo root; `compose.yaml` includes `stack.yaml`. Without `MEMO0_CONFIG` it reads `./memo0.toml`.
-Use the same `-p memo0-<name>` (and `MEMO0_CONFIG`) for every later `docker compose` command of this instance.
-A memo0.toml change applies after `docker compose -p memo0-<name> restart mcp` (the vault stays unlocked, web sessions
-end); values compose uses too (`bind`, ports, `data_dir`, `inbox_dir`, `public_url`, `llm_provider`, `llm_model`) need
-`up -d` before that restart.
+Use the same `MEMO0_CONFIG` and `-p memo0-<name>` for every later `docker compose` command of this instance (all
+commands below carry both). A memo0.toml change applies after
+
+    MEMO0_CONFIG=/srv/memo0-<name>/memo0.toml docker compose -p memo0-<name> restart mcp
+
+(the vault stays unlocked, web sessions end); values compose uses too (`bind`, ports, `data_dir`, `inbox_dir`,
+`public_url`, `llm_provider`, `llm_model`) need `up -d` (same prefix) before that restart. Exception: `idle_minutes`
+has no effect once a value was saved on the settings page; that value wins (see Lock below).
 
 ## First run (Safari, `public_url`)
 
@@ -35,11 +39,17 @@ end); values compose uses too (`bind`, ports, `data_dir`, `inbox_dir`, `public_u
 - `public_url` may carry a path (`https://<host>/memo0-<name>-web/`, Caddy strips it): pages, forms and the cookie
   follow it. Caddy forms: `docs/host-steps.md`.
 - Lock by hand with the Lock button on the settings page; it also locks after `idle_minutes` without requests
-  (0 = no idle lock). Requests that count: every web request except `/status` (with or without login) and every MCP
-  call with a valid token. The settings page field shows the value in force; type minutes, press "Lock after N
-  minutes (0 = never)". The saved value is stored in the vault, applies at once and wins over memo0.toml until
-  another value is saved; there is no button back to the memo0.toml value (deleting `/data/plain/config/settings.json`
-  in the `mcp` container, unlocked, does that).
+  (0 = no idle lock). Requests that count: web requests with a valid login session (except `/status`) and MCP calls
+  with a valid token; requests without login (login page, scanners) do not. The settings page field shows the value
+  in force; type minutes, press "Lock after N minutes (0 = never)". The saved value is stored in the vault, applies at
+  once and wins over memo0.toml until another value is saved. The page does not show where the value comes from.
+  While unlocked, the first command prints a saved value (no such file: memo0.toml's value is in force); the second
+  goes back to memo0.toml's value (there is no button for it). The file holds only this saved idle value; after
+  deleting it memo0.toml's value applies within 10 s, no restart.
+
+      MEMO0_CONFIG=/srv/memo0-<name>/memo0.toml docker compose -p memo0-<name> exec -T mcp cat /data/plain/config/settings.json
+      MEMO0_CONFIG=/srv/memo0-<name>/memo0.toml docker compose -p memo0-<name> exec -T mcp rm /data/plain/config/settings.json
+
   The vault also locks when its `vault` container stops or restarts (host reboot, `docker compose ... down`/`stop`):
   then unlock again; `idle_minutes = 0` does not prevent that. `restart mcp` does not lock.
   While locked, the web pages (`/wiki/`, `/docs`, `/settings`) answer HTTP 503 "Locked." with an Unlock link; a lock
@@ -51,7 +61,7 @@ end); values compose uses too (`bind`, ports, `data_dir`, `inbox_dir`, `public_u
 
 ## Agent tokens
 
-    docker compose -p memo0-<name> exec -T mcp memo0-admin token-add <client> <scope>...
+    MEMO0_CONFIG=/srv/memo0-<name>/memo0.toml docker compose -p memo0-<name> exec -T mcp memo0-admin token-add <client> <scope>...
 
 It prints the token once on stdout; it cannot be shown again. The vault must be unlocked.
 Scopes: `docs:r docs:w wiki:r wiki:w facts:r facts:w` (r = list/read/search, w = file/write/edit/remove; todos use
@@ -70,7 +80,7 @@ the bridge the call fails with `memo0: HTTP 503: locked, unlock at <public_url>`
 
 ## Teardown
 
-`docker compose -p memo0-<name> down -v` (same `MEMO0_CONFIG`), then remove `data_dir` with sudo (compose created it
+`MEMO0_CONFIG=/srv/memo0-<name>/memo0.toml docker compose -p memo0-<name> down -v`, then remove `data_dir` with sudo (compose created it
 root-owned), only while `<data_dir>/plain` is not mounted (`mountpoint <data_dir>/plain`).
 
 ## Notes

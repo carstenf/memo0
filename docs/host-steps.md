@@ -85,8 +85,11 @@ reachable and keep plaintext off the host disk. Run them once per host or per in
    (conntrack `--ctorigdstport`, allow only the Caddy host).
 4. **Backups:** the host backup copies `data_dir` (ciphertext and keys.json only; never the mounted `plain/`).
    Deleted documents stay in these backups until they rotate out (docs_remove says so).
-5. **Agents:** one token per client (`docker compose -p memo0-<name> exec -T mcp memo0-admin token-add <client>
-   <scope>...`), stored in OneCLI, used through bridge/memo0-bridge.mjs.
+5. **Agents:** one token per client (`MEMO0_CONFIG=/srv/memo0-<name>/memo0.toml docker compose -p memo0-<name> exec -T
+   mcp memo0-admin token-add <client> <scope>...`, see README), stored in OneCLI, used through bridge/memo0-bridge.mjs.
+   The OneCLI gateway must reach `<bind>:<mcp_port>`. If it runs in a container, 127.0.0.1 there is the container's own
+   loopback, not the host's: then `bind` must be a host address the gateway reaches (e.g. the WireGuard address or the
+   docker network's gateway address), and the URL and the secret host below use that address.
    A local agent uses the MCP URL `http://<bind>:<mcp_port>/<name>/mcp`: OneCLI matches host names and paths, not
    ports, and `/mcp` is shared by other services. OneCLI secret: host `<bind>`, path `/<name>/mcp*`, header
    `Authorization`, value `Bearer {value}` (the token). The bridge sends every request to the proxy in `HTTP_PROXY`
