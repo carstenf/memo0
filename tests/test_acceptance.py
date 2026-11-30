@@ -542,6 +542,7 @@ def test_a22_idle_lock_settings_page(unlocked):
         assert inst.status()["state"] == state
     assert inst.rpc("wiki_list").status_code == 503
     assert inst.unlock().status_code == 200
+    assert set_idle(inst, "").status_code == 200  # never again: wait_ready polls only /status (review A 2026-11-30)
     inst.wait_ready()
 
 
@@ -571,7 +572,7 @@ def test_a24_mcp_path(inst2):
 
 def seed(inst, pages=None):  # empty the v1.2 test folders, commit pages straight into the repo (no checks, no index)
     sh = "".join(f"mkdir -p $(dirname {p}) && printf %s {shlex.quote(c)} > {p}; " for p, c in (pages or {}).items())
-    inst.sh("mcp", f'cd "$MEMO0_VAULT/wiki" && rm -rf trading research neu andere; {sh}'
+    inst.sh("mcp", f'cd "$MEMO0_VAULT/wiki" && rm -rf trading research neu andere immobilien hardware; {sh}'
                    "git add -A && git -c user.name=seed -c user.email=s@memo0 commit -qm seed")
 
 
@@ -599,6 +600,20 @@ def test_a25_wiki_index(unlocked):
     assert page(inst, "todos/_index.md")["exists"] is False
 
 
+def test_a25_index_on_start_and_unlock(unlocked):  # pages committed outside the tools (migration, Otter): review B D1/D5
+    inst = unlocked
+    seed(inst, {"trading/a.md": "# Alpha\n", "trading/sub/b.md": "# Beta\n"})
+    restart_mcp(inst)
+    assert [l.split(" - Stand ")[0] for l in page(inst, "trading/_index.md")["content"].splitlines()] == [
+        "- [a.md](a.md) - Alpha", "- [sub/b.md](sub/b.md) - Beta"]
+    n = inst.wiki_commits()
+    assert inst.unlock().status_code == 200  # new session after the restart
+    inst.lock()
+    assert inst.unlock().status_code == 200
+    inst.wait_ready()
+    assert inst.wiki_commits() == n  # nothing changed, no commit
+
+
 def test_a26_path_rule(unlocked):
     inst, old = unlocked, "trading/alt-2026-11-01.md"
     seed(inst, {old: "alt\n"})
@@ -610,16 +625,18 @@ def test_a26_path_rule(unlocked):
     assert inst.wiki_commits() == n
     for p in ("forward-eps-genauigkeit-2017-2026", "vrp-stufenmodell", "studien/faktor-screen-s3-2026-11-11", "berichte/x-v2-2026-11-30"):
         assert inst.call("wiki_write", path=f"trading/{p}.md", content="text\n")["ok"] is True, p
+    for p in ("immobilien/toskana-hausuebergabe", "hardware/rtx-4090-12gb"):  # whole tokens only (decision 2026-11-30 22:22)
+        assert inst.call("wiki_write", path=f"{p}.md", content="text\n", confirm_new_folder=True)["ok"] is True, p
     assert inst.call("wiki_write", path=old, content="neu\n", expected_version=page(inst, old)["version"])["ok"] is True
 
 
 def test_a27_similar_pages(unlocked):
     inst, h = unlocked, lambda p: f"# {p.rsplit('/', 1)[-1].replace('-', ' ').title()}\n"  # heading from the page name
-    seed(inst, {f"trading/{p}.md": h(p) for p in ("research-framework", "faktor-bibliothek", "minervini-erkenntnisse")})
-    for p, old in (("research/agentic-research-framework", "research-framework"),
+    seed(inst, {f"trading/{p}.md": h(p) for p in ("research-framework", "faktor-bibliothek", "minervini-erkenntnisse", "vix_index")})
+    for p, old in (("research/agentic-research-framework", "research-framework"), ("trading/vix-index", "vix_index"),
                    ("trading/faktor-bibliothek-chen-zimmermann", "faktor-bibliothek"), ("trading/minervini-auswahl", "minervini-erkenntnisse")):
         r = inst.call("wiki_write", path=p + ".md", content=h(p), confirm_new_folder=True)
-        assert r["ok"] is False and "confirm_new=true" in r["error"], r
+        assert r["ok"] is False and "breaks the name rule, call again with confirm_new=true" in r["error"], r
         assert {"path": f"trading/{old}.md", "heading": h(old)[2:-1]} in r["similar"] and not page(inst, p + ".md")["exists"]
         assert inst.call("wiki_write", path=p + ".md", content=h(p), confirm_new_folder=True, confirm_new=True)["ok"] is True
     assert all(inst.call("wiki_write", path=f"trading/{p}.md", content=h(p))["ok"] for p in ("vrp-stufenmodell", "iron-condor-design"))
