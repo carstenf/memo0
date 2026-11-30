@@ -28,7 +28,7 @@ from starlette.routing import Route
 
 from . import docs, keys, todos  # noqa: F401 (todos registers the todo tools)
 from .config import CFG, HINDSIGHT_URL, KEYS, LLM_KEY, PLAIN, SETTINGS, TOKENS, WIKI
-from .mcp import LAST_ACTIVITY, auth_wrapper, lock_file, mcp, vault_unlocked, write_file
+from .mcp import LAST_ACTIVITY, auth_wrapper, index_all, lock_file, mcp, vault_unlocked, write_file
 
 COOKIE = "memo0_session"
 P = urlsplit(CFG["public_url"]).path.rstrip("/")  # path prefix when served under a sub-path (Caddy strips it)
@@ -101,7 +101,7 @@ def with_session(resp: Response) -> Response:
 
 
 def ensure_layout():
-    """Vault layout after each unlock: wiki git repo, token file, temp dir (uploads spool inside the vault)."""
+    """Vault layout after each unlock: wiki git repo, token file, temp dir (uploads spool inside the vault), indexes."""
     for d in (WIKI, TOKENS.parent, PLAIN / "tmp"):
         d.mkdir(parents=True, exist_ok=True)
     if not (WIKI / ".git").exists():
@@ -111,6 +111,7 @@ def ensure_layout():
     if not TOKENS.exists():
         TOKENS.write_text(json.dumps({"tokens": []}))
     tempfile.tempdir = str(PLAIN / "tmp")
+    index_all()
 
 
 async def vault_cmd(cmd: str, pw: str = "") -> str:

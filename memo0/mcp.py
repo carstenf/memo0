@@ -105,13 +105,14 @@ def blob_version(content: bytes) -> str:
 
 # --- Wiki order (PRD 3.1): <top>/_index.md kept by memo0, checks on new pages ---
 INDEX = "_index.md"
-NAME_RULE = re.compile(r"(?<!\d)\d{4}-(0[1-9]|1[0-2])(?!\d)|-(v|s|run|lauf)\d+(?![a-z])|uebergabe|handover", re.I)
+NAME_RULE = re.compile(r"(?<![^/-])((19|20)\d\d-(0[1-9]|1[0-2])(-\d\d)?|uebergabe|handover)(?![^/.-])"  # whole tokens
+                       r"|-(v|s|run|lauf)\d+\.md$", re.I)
 STOP = {"und", "der", "die", "das", "the", "and", "for", "mit", "von", "zur", "zum", "fuer", "auf", "aus"}
 NEW_FOLDER = "new top-level folder or page at the wiki root: ask the owner first, then call again with confirm_new_folder=true"
 NAMED = ("path names a date, version, run or handover (no override): add a section to the existing topic page; "
          "dated reports go under berichte/ or studien/; work state goes to todos")
 SIMILAR = ("similar pages exist (see similar): update one of them, consolidate first if several cover the topic "
-           "(memo0 skill), or call again with confirm_new=true")
+           "(memo0 skill); if none fits or every similar page breaks the name rule, call again with confirm_new=true")
 
 
 def pages(root: Path = WIKI) -> list[str]:
@@ -142,7 +143,7 @@ def refuse_new(path: str, content: str, confirm_new: bool, confirm_new_folder: b
     new = words(path, heading(content))
     similar = []
     for rel in [] if confirm_new or not new else pages():
-        if rel.startswith("todos/") or rel.endswith(INDEX):
+        if rel.startswith("todos/") or rel.rsplit("/", 1)[-1] == INDEX:
             continue
         head = heading((WIKI / rel).read_text(errors="replace"))
         old = words(rel, head)
@@ -167,6 +168,15 @@ def update_index(path: str) -> list[str]:
     else:
         return []
     return [f"{top}/{INDEX}"]
+
+
+def index_all():
+    """Regenerate every top-level _index.md after start/unlock (migrated pages, Otter edits); one commit if any changed."""
+    paths = [i for d in sorted(WIKI.iterdir()) if d.is_dir() and d.name[0] != "." for i in update_index(f"{d.name}/{INDEX}")]
+    if paths and git("status", "--porcelain", "--", *paths):
+        t = _client.set("memo0")
+        commit("regenerate index", *paths)
+        _client.reset(t)
 
 
 mcp = FastMCP(
