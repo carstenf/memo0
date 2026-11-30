@@ -104,6 +104,14 @@ def test_a01_facts_retain_recall_edit_forget(unlocked):
     assert any(h["id"] == fact["id"] for h in recall_texts(inst, f"animal code {new}"))
 
 
+def test_fact_retain_reports_nothing_stored(unlocked):
+    """Bug fix round 19: a retain Hindsight extracts no fact from is not ok; a normal sentence names the count stored."""
+    inst = unlocked
+    res = inst.rpc("fact_retain", text="probe").json()["result"]  # 0 facts 3/3 with gpt-4o-mini; "AC26 probe 2026-11-30" gave 1-2
+    assert res.get("isError") and "rephrase" in res["content"][0]["text"], res
+    assert inst.call("fact_retain", text=f"The memo0 test animal code is {uid('numbat')}.")["stored"] >= 1
+
+
 def test_a02_wiki_write_versions(unlocked):
     inst, path = unlocked, f"tests/{uid('a2-')}.md"
     v1 = inst.call("wiki_write", path=path, content="one\n")
