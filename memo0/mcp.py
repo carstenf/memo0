@@ -222,7 +222,7 @@ async def fact_retain(text: str, context: str | None = None) -> dict[str, Any]:
     """Store a durable fact (1-2 self-contained sentences; no secrets/passwords).
 
     Facts are extracted and deduplicated by Hindsight. Use the wiki for longer pages.
-    Returns stored = number of facts kept; an error if Hindsight extracted none (rephrase and retry).
+    Returns stored = number of facts kept; an error if Hindsight kept none (rephrase, or it is already known).
     """
     require("facts:w")
     if not text.strip():
@@ -241,7 +241,8 @@ async def fact_retain(text: str, context: str | None = None) -> dict[str, Any]:
     res = await _hs_req("POST", "/memories", {"async": False, "items": [item]})
     stored = (await _hs_req("GET", f"/documents/{doc_id}"))["memory_unit_count"]
     if not stored:
-        raise ValueError("nothing stored: Hindsight extracted no fact; rephrase as a full sentence with context")
+        raise ValueError("nothing stored: Hindsight extracted no new fact - rephrase as a full sentence with context, "
+                         "or check fact_recall whether it is already known")
     return {"ok": True, "stored": stored, "links_kept": links, "result": res}
 
 
