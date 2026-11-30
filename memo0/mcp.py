@@ -103,6 +103,72 @@ def blob_version(content: bytes) -> str:
     return hashlib.sha1(b"blob %d\0" % len(content) + content).hexdigest()
 
 
+# --- Wiki order (PRD 3.1): <top>/_index.md kept by memo0, checks on new pages ---
+INDEX = "_index.md"
+NAME_RULE = re.compile(r"(?<!\d)\d{4}-(0[1-9]|1[0-2])(?!\d)|-(v|s|run|lauf)\d+(?![a-z])|uebergabe|handover", re.I)
+STOP = {"und", "der", "die", "das", "the", "and", "for", "mit", "von", "zur", "zum", "fuer", "auf", "aus"}
+NEW_FOLDER = "new top-level folder or page at the wiki root: ask the owner first, then call again with confirm_new_folder=true"
+NAMED = ("path names a date, version, run or handover (no override): add a section to the existing topic page; "
+         "dated reports go under berichte/ or studien/; work state goes to todos")
+SIMILAR = ("similar pages exist (see similar): update one of them, consolidate first if several cover the topic "
+           "(memo0 skill), or call again with confirm_new=true")
+
+
+def pages(root: Path = WIKI) -> list[str]:
+    """Page paths below root (git dir excluded), sorted."""
+    return sorted(str(p.relative_to(root)) for p in root.rglob("*.md") if ".git" not in p.relative_to(root).parts)
+
+
+def heading(text: str) -> str:
+    m = re.search(r"^#{1,6}\s+(.+?)\s*$", text, re.M)
+    return m[1] if m else ""
+
+
+def words(path: str, head: str) -> set[str]:
+    """Words of the file name and first heading (>= 3 chars, no numbers, no stop words); folder names do not count."""
+    text = f"{path.rsplit('/', 1)[-1].removesuffix('.md')} {head}".lower()
+    return {w for w in re.findall(r"[a-z0-9äöüß]+", text) if len(w) > 2 and not w.isdigit() and w not in STOP}
+
+
+def refuse_new(path: str, content: str, confirm_new: bool, confirm_new_folder: bool) -> dict | None:
+    """Checks for a page that does not exist yet: folder, name rule, similar pages (todos/ exempt)."""
+    top, _, rest = path.partition("/")
+    if top == "todos" and rest:
+        return None
+    if not confirm_new_folder and not (rest and any((WIKI / top).rglob("*.md"))):  # a folder without pages is new
+        return {"ok": False, "error": NEW_FOLDER}
+    if not {"berichte", "studien"} & set(path.split("/")[:-1]) and NAME_RULE.search(path):
+        return {"ok": False, "error": NAMED}
+    new = words(path, heading(content))
+    similar = []
+    for rel in [] if confirm_new or not new else pages():
+        if rel.startswith("todos/") or rel.endswith(INDEX):
+            continue
+        head = heading((WIKI / rel).read_text(errors="replace"))
+        old = words(rel, head)
+        if old and len(new & old) >= min(len(new), len(old)) / 2:  # half the smaller word set shared
+            similar.append({"path": rel, "heading": head})
+    return {"ok": False, "similar": similar, "error": SIMILAR} if similar else None
+
+
+def update_index(path: str) -> list[str]:
+    """Regenerate <top>/_index.md for the page's top-level folder (none for todos/ or root pages); returns it for the commit."""
+    top, _, rest = path.partition("/")
+    full = WIKI / top / INDEX
+    if not rest or top == "todos" or not (full.exists() or (WIKI / top).is_dir()):
+        return []
+    lines = [f"- [{rel}]({rel}) - {heading((WIKI / top / rel).read_text(errors='replace')) or '(keine Ueberschrift)'} - Stand "
+             f"{time.strftime('%Y-%m-%d', time.localtime((WIKI / top / rel).stat().st_mtime))}"
+             for rel in pages(WIKI / top) if rel != INDEX]
+    if lines:
+        write_file(full, ("\n".join(lines) + "\n").encode())
+    elif full.exists():
+        full.unlink()
+    else:
+        return []
+    return [f"{top}/{INDEX}"]
+
+
 mcp = FastMCP(
     f"memo0-{CFG['name']}",
     instructions=(
@@ -130,13 +196,7 @@ mcp = FastMCP(
 def wiki_list(prefix: str = "") -> list[str]:
     """List wiki page paths (optionally only those starting with prefix)."""
     require("wiki:r")
-    root = WIKI.resolve()
-    pages = sorted(
-        str(p.relative_to(root))
-        for p in root.rglob("*.md")
-        if ".git" not in p.relative_to(root).parts
-    )
-    return [p for p in pages if p.startswith(prefix)]
+    return [p for p in pages() if p.startswith(prefix)]
 
 
 @mcp.tool()
@@ -172,17 +232,22 @@ def wiki_search(query: str, limit: int = 20) -> list[dict]:
 
 
 @mcp.tool()
-def wiki_write(path: str, content: str, expected_version: str | None = None) -> dict[str, Any]:
-    """Create or overwrite a page (one git commit per write).
+def wiki_write(path: str, content: str, expected_version: str | None = None, confirm_new: bool = False,
+               confirm_new_folder: bool = False) -> dict[str, Any]:
+    """Create or overwrite a page (one git commit per write, <top>/_index.md updated in it).
 
     Overwriting an existing page requires expected_version from wiki_read;
     on mismatch nothing is written and a conflict is reported.
+    confirm_new: create although similar pages exist (the reply lists them).
+    confirm_new_folder: create a new top-level folder or a root page (only after the owner agreed).
     """
     require("wiki:w")
     full = safe_path(path)
     data = content.encode("utf-8")
     if len(data) > MAX_PAGE_BYTES:
         raise ValueError("page too large")
+    if full.name == INDEX:
+        return {"ok": False, "error": "memo0 maintains the index"}
     if editing(path):
         return {"ok": False, "error": EDITING}
     if full.exists():
@@ -192,8 +257,10 @@ def wiki_write(path: str, content: str, expected_version: str | None = None) -> 
                     "hint": "read the page again and merge"}
     elif expected_version is not None:
         return {"ok": False, "conflict": True, "current_version": None, "hint": "page does not exist"}
+    elif refused := refuse_new(path, content, confirm_new, confirm_new_folder):
+        return refused
     write_file(full, data)
-    commit(f"wiki_write {path}", path)
+    commit(f"wiki_write {path}", path, *update_index(path))
     return {"ok": True, "path": path, "version": blob_version(data)}
 
 
@@ -202,6 +269,8 @@ def wiki_delete(path: str, expected_version: str) -> dict[str, Any]:
     """Delete a page (one git commit; git history keeps it). Needs expected_version from wiki_read."""
     require("wiki:w")
     full = safe_path(path)
+    if full.name == INDEX:
+        return {"ok": False, "error": "memo0 maintains the index"}
     if not full.is_file():
         raise ValueError("page not found")
     if editing(path):
@@ -210,7 +279,7 @@ def wiki_delete(path: str, expected_version: str) -> dict[str, Any]:
     if expected_version != current:
         return {"ok": False, "conflict": True, "current_version": current, "hint": "read the page again"}
     full.unlink()
-    commit(f"wiki_delete {path}", path)
+    commit(f"wiki_delete {path}", path, *update_index(path))
     return {"ok": True, "path": path}
 
 
