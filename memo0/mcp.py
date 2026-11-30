@@ -10,6 +10,7 @@ import json
 import re
 import subprocess
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -221,6 +222,7 @@ async def fact_retain(text: str, context: str | None = None) -> dict[str, Any]:
     """Store a durable fact (1-2 self-contained sentences; no secrets/passwords).
 
     Facts are extracted and deduplicated by Hindsight. Use the wiki for longer pages.
+    Returns stored = number of facts kept; an error if Hindsight extracted none (rephrase and retry).
     """
     require("facts:w")
     if not text.strip():
@@ -228,7 +230,8 @@ async def fact_retain(text: str, context: str | None = None) -> dict[str, Any]:
     if len(text) > 8000:
         raise ValueError("text too long (max 8000 chars) - use the wiki for long content")
     client = _client.get() or "unknown"
-    item = {"content": text, "context": f"source={client}" + (f"; {context}" if context else "")}
+    doc_id = f"fact-{uuid.uuid4()}"  # fresh per call; its document row tells how many facts were kept
+    item = {"content": text, "context": f"source={client}" + (f"; {context}" if context else ""), "document_id": doc_id}
     # Hindsight's LLM extraction rewrites the text and often drops URLs/paths.
     # Keep them verbatim in metadata + entities (not touched by the LLM).
     links = _extract_links(text)
@@ -236,7 +239,10 @@ async def fact_retain(text: str, context: str | None = None) -> dict[str, Any]:
         item["metadata"] = {"links": " | ".join(links)}
         item["entities"] = [{"text": l} for l in links]
     res = await _hs_req("POST", "/memories", {"async": False, "items": [item]})
-    return {"ok": True, "links_kept": links, "result": res}
+    stored = (await _hs_req("GET", f"/documents/{doc_id}"))["memory_unit_count"]
+    if not stored:
+        raise ValueError("nothing stored: Hindsight extracted no fact; rephrase as a full sentence with context")
+    return {"ok": True, "stored": stored, "links_kept": links, "result": res}
 
 
 async def _hs_req(method: str, path: str, body: dict | None = None, timeout: float = 120.0):
