@@ -115,7 +115,7 @@ def test_fact_retain_reports_nothing_stored(unlocked):
 
 def test_a02_wiki_write_versions(unlocked):
     inst, path = unlocked, f"tests/{uid('a2-')}.md"
-    v1 = inst.call("wiki_write", path=path, content="one\n")
+    v1 = inst.call("wiki_write", path=path, content="one\n", confirm_new_folder=True)
     assert v1["ok"] is True
     n = inst.wiki_commits()
     conflict = inst.call("wiki_write", path=path, content="two\n")
@@ -253,7 +253,7 @@ def test_a09_remove(unlocked):
     b = upload_ok(inst, text_pdf([f"Fassung B {word}."]), title=mark(uid("A9-B-")), type="contract",
                   replaces=a["doc_id"])
     link, page = f"memo0://doc/{b['doc_id']}", f"tests/{uid('a9-')}.md"
-    inst.call("wiki_write", path=page, content=f"Quelle: {link}\n")
+    inst.call("wiki_write", path=page, content=f"Quelle: {link}\n", confirm_new_folder=True)
     inst.call("fact_retain", text=f"The A9 test contract is stored at {link}.")
     reply = inst.call("docs_remove", doc_id=b["doc_id"])
     assert doc(inst, b["doc_id"]) is None
@@ -359,7 +359,7 @@ def test_a15_two_instances(unlocked, inst2):
     inst = unlocked
     assert inst.cfg["data_dir"] != inst2.cfg["data_dir"] and inst.cfg["mcp_port"] != inst2.cfg["mcp_port"]
     path = f"tests/{uid('a15-')}.md"
-    inst.call("wiki_write", path=path, content="only in test\n")
+    inst.call("wiki_write", path=path, content="only in test\n", confirm_new_folder=True)
     assert inst2.call("wiki_read", path=path)["exists"] is False
     assert inst2.rpc("wiki_list", token=inst.token).status_code == 401
     inst2.lock()
@@ -456,7 +456,7 @@ def test_a19_documents_list(unlocked):
 def test_a20_owner_edit_lock(unlocked):
     inst, name, other = unlocked, f"tests/{uid('a20-')}", f"tests/{uid('a20b-')}.md"
     path = name + ".md"
-    v = inst.call("wiki_write", path=path, content="agent text\n")["version"]
+    v = inst.call("wiki_write", path=path, content="agent text\n", confirm_new_folder=True)["version"]
     owner = httpx.Client(base_url=inst.cfg["public_url"], cookies={"memo0_session": inst.session}, timeout=60)
 
     def open_editor() -> str:
@@ -468,7 +468,7 @@ def test_a20_owner_edit_lock(unlocked):
     refused = inst.rpc("wiki_write", path=path, content="agent again\n", expected_version=v)
     assert "being edited by the owner" in refused.text
     assert inst.wiki_commits() == n and inst.call("wiki_read", path=path)["content"] == "agent text\n"
-    assert inst.call("wiki_write", path=other, content="other page\n")["ok"] is True
+    assert inst.call("wiki_write", path=other, content="other page\n", confirm_new_folder=True)["ok"] is True
     r = owner.post(f"/wiki/{name}/save", data={"csrf_token": csrf, "content": "owner text\n", "commit": "a20"})
     assert r.status_code < 400, r.text
     page = inst.call("wiki_read", path=path)
@@ -483,7 +483,7 @@ def test_a20_owner_edit_lock(unlocked):
 def test_a21_wiki_delete(unlocked):
     inst, name = unlocked, f"tests/{uid('a21-')}"
     path = name + ".md"
-    v = inst.call("wiki_write", path=path, content="to delete\n")["version"]
+    v = inst.call("wiki_write", path=path, content="to delete\n", confirm_new_folder=True)["version"]
     assert inst.web.get(f"/wiki/{name}", auth=inst.auth()).status_code == 200
     n = inst.wiki_commits()
     stale = inst.call("wiki_delete", path=path, expected_version="0" * 40)
