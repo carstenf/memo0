@@ -16,11 +16,6 @@ One memo0 instance = one encrypted vault with four stores, reached through its M
 
 Ask: **can this become outdated?** No, it is an original source → Docs. Yes and longer than 1-2 sentences → Wiki plus a pointer fact. Yes and short → Fact. Something to do → Todo.
 
-## Locked instance
-
-The vault is encrypted and locks itself after the configured idle time. While locked every call fails with HTTP 503 `locked` (bridge: `memo0: HTTP 503: locked, unlock at <unlock_url>`). Then:
-- tell the owner: "memo0 is locked - unlock here: <unlock_url>" (passphrase or passkey in Safari).
-
 ## Answering a question
 
 1. `fact_recall` with a natural-language question.
@@ -38,18 +33,27 @@ One fact = one `fact_retain` call: 1-2 self-contained sentences with names, date
 
 ## Wiki pages
 
-1. `wiki_search` first - update the existing page instead of creating a second one.
-2. `wiki_read`, then `wiki_write` with its `version` as `expected_version`. On `conflict`: read again, merge, write again. A new page has no `expected_version`. "Being edited by the owner": try later.
-3. First line `Stand: YYYY-MM-DD`. List sources (URLs, `memo0://doc/<doc_id>` + page).
-4. Paths: lowercase `topic/sub-topic.md`; letters, digits, `-`, `_`, `/`.
-5. New page → pointer fact `"<one-sentence summary> - see memo0://wiki/<path>"`.
-6. Delete only after the owner confirmed the page: `wiki_delete(path, expected_version)`; then `fact_forget` its pointer fact. Todo pages: `todo_done` only.
+One living page per topic; closed reports are linked from it.
+
+1. Before writing: `wiki_read("<top>/_index.md")` and `wiki_search` with 2-3 synonyms; update the existing page instead of creating a second one.
+2. **Consolidation duty** (only the topic you are working on): if it has several pages, pages with a date, version or run in the path, or handover pages, merge them into one topic page BEFORE your own update. Nothing is lost: old pages are not deleted but get `Abgeloest durch memo0://wiki/<new>` at the top, their pointer facts move to the new page (`fact_edit`); then tell the owner in one line what was merged and which old pages may be deleted (delete only after the owner's OK per page).
+3. Topic page: `# <Title>` first (the index shows it), current state on top, below `## Verlauf` with short dated entries. A new run, version or addendum is a section there. List sources (URLs, `memo0://doc/<doc_id>` + page).
+4. Report: a closed study goes to `berichte/` or `studien/`, is not edited later and is **always linked from its topic page**.
+5. No work state in the wiki (handover, run status → todos or state files). Link only to existing pages.
+6. `wiki_read`, then `wiki_write` with its `version` as `expected_version`. On `conflict`: read again, merge, write again. "Being edited by the owner": try later.
+7. Paths: lowercase `topic/sub-topic.md`. New page → pointer fact `"<one-sentence summary> - see memo0://wiki/<path>"`.
+8. Delete only after the owner confirmed the page: `wiki_delete(path, expected_version)`; then `fact_forget` its pointer fact. Todo pages: `todo_done` only.
+
+Enforced by memo0 (the reply says what to do):
+- `<top>/_index.md` is maintained by memo0 - do not edit it.
+- New page paths outside `berichte/`/`studien/`: no date, `-v<n>`, `-s<n>`, `-run<n>`, `-lauf<n>`, `uebergabe`/`handover`.
+- `confirm_new_folder=true`: new top-level folder or root page, only after the owner agreed.
+- `confirm_new=true`: similar pages exist and none of them fits - only after checking the candidates.
 
 ## Todos (rules)
 
-- One page per project: `todos/<project>.md` with a short context (the running goal the todos serve) and a checklist. `todo_add(project, item, context)` creates the page; give `context` when you start a project.
-- Every todo serves a running goal. No todo without a project and goal; ask the owner if the goal is unclear.
-- `todos/offen.md` is the index, one line per project with its open count. memo0 keeps it up to date on every todo change - do not edit those lines by hand.
+- One page per project: `todos/<project>.md` with a short context (the running goal the todos serve) and a checklist. `todo_add(project, item, context)` creates the page; give `context` when you start a project. Goal unclear → ask the owner.
+- `todos/offen.md` is the index (one line per project, open count), kept by memo0 - do not edit those lines.
 - Done items are **deleted**, not ticked: `todo_done(project, item)` with the exact text from `todo_list`. The last done item deletes the project page and its index line.
 - "What is open?" → `todo_list()`; one project → `todo_list(project)`.
 
@@ -79,7 +83,7 @@ Passwords, PINs, TANs, API keys, full account or card numbers - in any store. If
 
 | Response | Meaning | Action |
 |---|---|---|
-| `locked` + `unlock_url` | vault is locked | give the owner the URL; no retry loop |
+| `locked` + `unlock_url` (HTTP 503; the vault locks itself when idle) | vault is locked | tell the owner "memo0 is locked - unlock here: <unlock_url>" (passphrase or passkey in Safari); no retry loop |
 | `missing scope …` | not permitted for this client | tell the owner; no workaround |
 | `fact store not set up` / `unavailable` / `error` | no LLM login yet, Hindsight down, or login invalid | answer from wiki/docs and say so; the owner saves or renews the login on the settings page (the reply names it) |
 | `already stored as …` | same PDF filed before | nothing to do |
