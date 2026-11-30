@@ -1,4 +1,4 @@
-"""memo0 acceptance cases A1-A24 + A3b (PRD v1.1 section 5), one test per case, in PRD order.
+"""memo0 acceptance cases A1-A28 + A3b (PRD v1.2 section 5), one test per case, in PRD order.
 
 Run: MEMO0_TESTDATA=<test vault root> .venv/bin/pytest tests -m "not manual"
 A10 checks for markers collected by the tests before it, so run the file in order. A19-A24 run before A17
@@ -10,6 +10,7 @@ import http.server
 import json
 import os
 import re
+import shlex
 import sqlite3
 import subprocess
 import threading
@@ -564,6 +565,75 @@ def test_a24_mcp_path(inst2):
             assert inst2.rpc("wiki_list").status_code == code, path
     finally:
         inst2.mcp_url = default
+
+
+# --- A25-A28 (v1.2): wiki index, path rule, similar pages, the two switches ------------------------
+
+def seed(inst, pages=None):  # empty the v1.2 test folders, commit pages straight into the repo (no checks, no index)
+    sh = "".join(f"mkdir -p $(dirname {p}) && printf %s {shlex.quote(c)} > {p}; " for p, c in (pages or {}).items())
+    inst.sh("mcp", f'cd "$MEMO0_VAULT/wiki" && rm -rf trading research neu andere; {sh}'
+                   "git add -A && git -c user.name=seed -c user.email=s@memo0 commit -qm seed")
+
+
+page = lambda inst, path: inst.call("wiki_read", path=path)  # noqa: E731
+
+
+def test_a25_wiki_index(unlocked):
+    inst, day, t, ix = unlocked, unlocked.sh("mcp", "date +%F").strip(), "trading/", "trading/_index.md"
+    lines = lambda *ph: [f"- [{p}]({p}) - {h} - Stand {day}" for p, h in ph]  # noqa: E731
+    seed(inst, {t + "a.md": "# Alpha\n", t + "sub/b.md": "# Beta\n"})
+    inst.call("wiki_write", path=t + "gamma.md", content="# Gamma\ntext\n")
+    assert inst.sh("mcp", 'git -C "$MEMO0_VAULT/wiki" show --name-only --format= HEAD').split() == [ix, t + "gamma.md"]
+    assert page(inst, ix)["content"].splitlines() == lines(("a.md", "Alpha"), ("gamma.md", "Gamma"), ("sub/b.md", "Beta"))
+    inst.call("wiki_write", path=t + "a.md", content="# Alpha Neu\n", expected_version=page(inst, t + "a.md")["version"])
+    inst.call("wiki_delete", path=t + "sub/b.md", expected_version=page(inst, t + "sub/b.md")["version"])
+    inst.call("wiki_write", path=t + "omega.md", content="# Gamma\ntext\n", confirm_new=True)  # rename = new + delete
+    inst.call("wiki_delete", path=t + "gamma.md", expected_version=page(inst, t + "gamma.md")["version"])
+    index, n = page(inst, ix), inst.wiki_commits()
+    assert index["content"].splitlines() == lines(("a.md", "Alpha Neu"), ("omega.md", "Gamma"))
+    for tool, args in (("wiki_write", {"content": "x\n"}), ("wiki_delete", {"expected_version": index["version"]})):
+        r = inst.call(tool, path=ix, **args)
+        assert r["ok"] is False and "memo0 maintains the index" in r["error"]
+    assert inst.wiki_commits() == n and page(inst, ix) == index
+    inst.call("todo_add", project=uid("a25-"), item="x")
+    assert page(inst, "todos/_index.md")["exists"] is False
+
+
+def test_a26_path_rule(unlocked):
+    inst, old = unlocked, "trading/alt-2026-11-01.md"
+    seed(inst, {old: "alt\n"})
+    n = inst.wiki_commits()
+    for p in ("faktor-screen-s3", "faktor-screening-jansen-v6", "ergebnis-2026-11", "ergebnis-2026-11-09",
+              "uebergabe-optionen-zerlegung", "x-run2"):
+        r = inst.call("wiki_write", path=f"trading/{p}.md", content="text\n", confirm_new=True, confirm_new_folder=True)
+        assert r["ok"] is False and "berichte/" in r["error"] and "todos" in r["error"], p
+    assert inst.wiki_commits() == n
+    for p in ("forward-eps-genauigkeit-2017-2026", "vrp-stufenmodell", "studien/faktor-screen-s3-2026-11-11", "berichte/x-v2-2026-11-30"):
+        assert inst.call("wiki_write", path=f"trading/{p}.md", content="text\n")["ok"] is True, p
+    assert inst.call("wiki_write", path=old, content="neu\n", expected_version=page(inst, old)["version"])["ok"] is True
+
+
+def test_a27_similar_pages(unlocked):
+    inst, h = unlocked, lambda p: f"# {p.rsplit('/', 1)[-1].replace('-', ' ').title()}\n"  # heading from the page name
+    seed(inst, {f"trading/{p}.md": h(p) for p in ("research-framework", "faktor-bibliothek", "minervini-erkenntnisse")})
+    for p, old in (("research/agentic-research-framework", "research-framework"),
+                   ("trading/faktor-bibliothek-chen-zimmermann", "faktor-bibliothek"), ("trading/minervini-auswahl", "minervini-erkenntnisse")):
+        r = inst.call("wiki_write", path=p + ".md", content=h(p), confirm_new_folder=True)
+        assert r["ok"] is False and "confirm_new=true" in r["error"], r
+        assert {"path": f"trading/{old}.md", "heading": h(old)[2:-1]} in r["similar"] and not page(inst, p + ".md")["exists"]
+        assert inst.call("wiki_write", path=p + ".md", content=h(p), confirm_new_folder=True, confirm_new=True)["ok"] is True
+    assert all(inst.call("wiki_write", path=f"trading/{p}.md", content=h(p))["ok"] for p in ("vrp-stufenmodell", "iron-condor-design"))
+
+
+def test_a28_new_folder_switches(unlocked):
+    seed(inst := unlocked, {"trading/kaffee-muehlenwahl.md": "# Kaffee Muehlenwahl\n"})
+    for path, flags in (("neu/x.md", {}), ("neu/x.md", {"confirm_new": True}), ("x.md", {})):
+        r = inst.call("wiki_write", path=path, content="x\n", **flags)
+        assert r["ok"] is False and "confirm_new_folder=true" in r["error"] and not page(inst, path)["exists"], (path, r)
+    assert inst.call("wiki_write", path="neu/x.md", content="x\n", confirm_new_folder=True)["ok"] is True
+    assert "- [x.md](x.md)" in page(inst, "neu/_index.md")["content"]
+    r = inst.call("wiki_write", path="andere/muehlenwahl.md", content="# Muehlenwahl\n", confirm_new_folder=True)
+    assert r["ok"] is False and "confirm_new=true" in r["error"] and r["similar"][0]["path"] == "trading/kaffee-muehlenwahl.md"
 
 
 API = "pgrep -u hindsight -f hindsight-api"
