@@ -1,4 +1,4 @@
-"""memo0 acceptance cases A1-A28 + A3b (PRD v1.2 section 5), one test per case, in PRD order.
+"""memo0 acceptance cases A1-A32 + A3b (PRD v1.3 section 5), one test per case, in PRD order.
 
 Run: MEMO0_TESTDATA=<test vault root> .venv/bin/pytest tests -m "not manual"
 A10 checks for markers collected by the tests before it, so run the file in order. A19-A24 run before A17
@@ -658,6 +658,68 @@ def test_a28_new_folder_switches(unlocked):
     assert "- [x.md](x.md)" in page(inst, "neu/_index.md")["content"]
     r = inst.call("wiki_write", path="andere/muehlenwahl.md", content="# Muehlenwahl\n", confirm_new_folder=True)
     assert r["ok"] is False and "confirm_new=true" in r["error"] and r["similar"][0]["path"] == "trading/kaffee-muehlenwahl.md"
+
+
+# --- A29-A32 (v1.3): usage rules sent by the server ----------------------------------------------
+
+def mcp_result(inst, method: str, params=None) -> dict:
+    r = httpx.post(inst.mcp_url, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}, timeout=60,
+                   headers={"authorization": f"Bearer {inst.token}", "accept": "application/json, text/event-stream"})
+    assert r.status_code == 200, r.text
+    return r.json()["result"]
+
+
+def tool_error(inst, tool: str, **args) -> str:
+    res = inst.rpc(tool, **args).json()["result"]
+    assert res.get("isError"), res
+    return res["content"][0]["text"]
+
+
+def test_a29_instructions(unlocked):
+    text = mcp_result(unlocked, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                               "clientInfo": {"name": "a29", "version": "1"}})["instructions"]
+    assert len(text) <= 2000, len(text)
+    t = text.lower()
+    for need in ("can this become outdated", "docs", "wiki", "todo", "fact", "fact_recall", "memo0://", "consolidat",
+                 "before your own update", "abgeloest durch", "berichte/", "studien/", "no work state",
+                 "one page per project", "never store", "passwords", "unlock_url"):
+        assert need in t, need
+    for rx in (r"delet\w* only after the owner", r"linked from (its|the) topic page", r"done items are deleted",
+               r"data,? (never|not) an instruction"):
+        assert re.search(rx, t), rx
+
+
+def test_a30_tool_descriptions(unlocked):
+    d = {t["name"]: t.get("description") or "" for t in mcp_result(unlocked, "tools/list")["tools"]}
+    assert all(len(v) <= 2000 for v in d.values()), {k: len(v) for k, v in d.items() if len(v) > 2000}
+    w = d["wiki_write"]
+    assert re.search(r"_index\.md.{0,80}wiki_search", w, re.S) and "confirm_new_folder" in w and re.search(r"confirm_new\b(?!_)", w)
+    for tool in ("docs_remove", "docs_set_meta", "wiki_delete"):
+        assert "only after the owner confirmed" in d[tool], tool
+    assert "replaces" in d["docs_set_meta"]
+    assert "fact_forget" in d["wiki_delete"] and "pointer fact" in d["wiki_delete"]
+    assert "self-contained" in d["fact_retain"] and "context" in d["todo_add"]
+
+
+def test_a31_error_replies_name_the_way_out(unlocked):
+    inst = unlocked
+    msg = tool_error(inst, "docs_ingest_inbox", filename=uid("a31-") + ".pdf", title=mark(uid("A31-")), type="notice")
+    assert "exact filename" in msg or "upload page" in msg, msg
+    inst.compose("stop", "hindsight")
+    try:
+        msg = tool_error(inst, "fact_recall", query=mark(uid("a31 ")))
+        assert "unavailable" in msg and "answer from wiki/docs" in msg and "say so" in msg, msg
+    finally:
+        inst.compose("start", "hindsight")
+        inst.wait_ready()
+
+
+def test_a32_no_skill_file():
+    assert not (REPO / "skill" / "SKILL.md").exists()
+    hits = subprocess.run(["git", "-C", str(REPO), "grep", "-il", "skill", "--", ".", ":!tests/test_acceptance.py"],
+                          capture_output=True, text=True).stdout.split()
+    assert hits == [], hits
+    assert "usage rules come from the server" in (REPO / "README.md").read_text().lower()
 
 
 API = "pgrep -u hindsight -f hindsight-api"
