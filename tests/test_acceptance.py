@@ -106,25 +106,29 @@ def test_a01_facts_retain_recall_edit_forget(unlocked):
 
 
 def test_observations_follow_their_facts(unlocked):
-    """Bug fix round 25: an observation goes or is rebuilt when its fact is edited or forgotten; fact_forget takes one."""
+    """Bug fix round 25: an observation goes or is rebuilt when its fact is edited or forgotten; fact_forget on an
+    observation re-derives it and names its source facts; fact_recall keeps the fact's id next to an identical twin."""
     inst = unlocked
     hits = lambda x, **kw: inst.call("fact_recall", query=mark(f"{x} runbook"), **kw)["results"]  # noqa: E731
-    shown = lambda x, link: any(h["type"] == "observation" and f"{x}/{link}" in h["text"] for h in hits(x))  # noqa: E731
+    code = "import httpx,json,sys;from memo0.config import FACT_BANK as B;print(json.dumps(httpx.post(B+'/memories/recall'," \
+           "json={'query':sys.argv[1]},timeout=120).json()['results']))"  # Hindsight's own view of the observations
+    obs = lambda x: [h for h in json.loads(inst.compose("exec", "-T", "mcp", "python", "-c", code, f"{x} runbook").stdout)  # noqa: E731
+                     if h["type"] == "observation" and x in h["text"]]
+    shown = lambda x, link: any(f"{x}/{link}" in h["text"] for h in obs(x))  # noqa: E731
 
-    def observed(x):  # ids of a fact on a fresh topic and its observation, both shown once Hindsight consolidated it
+    def observed(x):  # ids of a fact on a fresh topic and of its observation, once Hindsight consolidated it
         inst.call("fact_retain", text=f"The {x} runbook is described in memo0://wiki/{x}/old.md.")
         inst.wait(lambda: shown(x, "old"), 300, 5)
-        return {h["type"]: h["id"] for h in hits(x) if x in h["text"]}
+        return next(h["id"] for h in hits(x) if h["type"] == "world"), obs(x)[0]["id"]
     x, y, z = uid("kiwi"), uid("kiwi"), uid("kiwi")
-    inst.call("fact_edit", fact_id=observed(x)["world"], text=f"The {x} runbook is described in memo0://wiki/{x}/new.md.")
+    inst.call("fact_edit", fact_id=observed(x)[0], text=f"The {x} runbook is described in memo0://wiki/{x}/new.md.")
     inst.wait(lambda: shown(x, "new"), 300, 5)
-    assert not any(f"{x}/old.md" in json.dumps(hits(x, verbose=v)) for v in (False, True))
-    inst.call("fact_forget", fact_id=observed(y)["world"])
-    assert not any(y in h["text"] for h in hits(y))
-    obs = observed(z)["observation"]
-    assert inst.call("fact_forget", fact_id=obs)["state"] == "invalidated" and not any(z in h["text"] for h in hits(z))
-    inst.call("fact_forget", fact_id=obs, undo=True)
-    inst.wait(lambda: shown(z, "old"), 300, 5)
+    assert not any(f"{x}/old.md" in json.dumps(h) for h in hits(x) + hits(x, verbose=True) + obs(x))
+    inst.call("fact_forget", fact_id=observed(y)[0])
+    assert not any(y in h["text"] for h in hits(y) + obs(y))
+    fact, o = observed(z)
+    assert inst.call("fact_forget", fact_id=o)["sources"] == [fact] and o not in [h["id"] for h in obs(z)]
+    assert "re-derived" in tool_error(inst, "fact_forget", fact_id=o, undo=True)
 
 
 def test_fact_retain_reports_nothing_stored(unlocked):
