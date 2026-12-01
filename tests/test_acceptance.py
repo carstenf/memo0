@@ -612,6 +612,13 @@ def test_a25_index_on_start_and_unlock(unlocked):  # pages committed outside the
     assert inst.unlock().status_code == 200
     inst.wait_ready()
     assert inst.wiki_commits() == n  # nothing changed, no commit
+    inst.sh("mcp", 'cd "$MEMO0_VAULT/wiki" && touch .git/index.lock && echo "# C" > trading/c.md')  # killed mid-commit
+    restart_mcp(inst)  # /status 200, no crash loop (delta review A F1)
+    assert inst.unlock().status_code == 200
+    inst.lock()
+    assert inst.unlock().status_code == 200
+    inst.wait_ready()  # stays unlocked (a failed unlock relocked within ~10 s)
+    inst.sh("mcp", 'rm "$MEMO0_VAULT/wiki/.git/index.lock"')
 
 
 def test_a26_path_rule(unlocked):
