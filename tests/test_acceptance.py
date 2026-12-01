@@ -708,7 +708,7 @@ def test_a31_error_replies_name_the_way_out(unlocked):
     inst.compose("stop", "hindsight")
     try:
         msg = tool_error(inst, "fact_recall", query=mark(uid("a31 ")))
-        assert "unavailable" in msg and "answer from wiki/docs" in msg and "say so" in msg, msg
+        assert "unavailable" in msg and "answer from wiki/docs" in msg and "say so" in msg and "/settings" in msg, msg
     finally:
         inst.compose("start", "hindsight")
         inst.wait_ready()
