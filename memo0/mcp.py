@@ -366,11 +366,11 @@ async def _hs_req(method: str, path: str, body: dict | None = None, timeout: flo
 _UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
-async def _get_curatable(fact_id: str) -> dict[str, Any]:
+async def _get_curatable(fact_id: str, observation: bool = False) -> dict[str, Any]:
     if not _UUID_RE.fullmatch(fact_id or ""):
         raise ValueError("fact_id must be the full id from fact_recall")
     mem = await _hs_req("GET", f"/memories/{fact_id}")
-    if mem.get("type") not in ("world", "experience"):
+    if mem.get("type") not in ("world", "experience") + (("observation",) if observation else ()):
         raise ValueError("observations are derived and cannot be changed directly; "
                          "forget or edit the underlying facts instead")
     return mem
@@ -381,10 +381,20 @@ async def fact_forget(fact_id: str, reason: str | None = None, undo: bool = Fals
     """Retire a wrong or duplicate fact (by its id from fact_recall). Reversible: undo=True restores it.
 
     The fact disappears from recall and its derived observations are rebuilt. Only for wrong, duplicate or explicitly
-    forgotten facts.
+    forgotten facts. An observation is re-derived from its source facts (named in the reply; edit or forget those).
     """
     require("facts:w")
-    await _get_curatable(fact_id)
+    try:
+        mem = await _get_curatable(fact_id, observation=True)
+    except ValueError as e:  # a re-derived observation's id is gone
+        raise ValueError(f"{e}{' (a re-derived observation has nothing to restore)' if undo else ''}") from None
+    if mem["type"] == "observation":
+        if undo:
+            raise ValueError("an observation is re-derived from its source facts; there is nothing to restore")
+        sources = mem.get("source_memory_ids") or []
+        for src in sources:  # Hindsight drops the observations of each source and consolidates them again
+            await _hs_req("DELETE", f"/memories/{src}/observations")
+        return {"ok": True, "id": fact_id, "state": "re-derived", "sources": sources}
     body = {"state": "valid"} if undo else {"state": "invalidated", "reason": (reason or "")[:500] or None}
     res = await _hs_req("PATCH", f"/memories/{fact_id}", body)
     return {"ok": True, "id": fact_id, "state": res.get("state")}
@@ -455,7 +465,8 @@ def _norm_fact(text: str) -> str:
 def _dedupe_facts(results: list) -> list:
     """Drop near-duplicates (e.g. a world fact and its observation with the same wording).
 
-    Keeps the rank of the first hit, but the more complete text; links of dropped twins are merged.
+    Keeps the rank of the first hit and a fact's id over its observation's, but the more complete text; links of dropped
+    twins are merged.
     """
     kept: list[tuple[str, dict]] = []
     for r in results:
@@ -468,6 +479,8 @@ def _dedupe_facts(results: list) -> list:
             continue
         kn, kr = kept[twin]
         winner, loser = (r, kr) if len(n) > len(kn) else (kr, r)
+        if winner.get("type") == "observation" and loser.get("type") != "observation":  # keep the editable fact's id
+            winner = dict(winner, id=loser["id"], type=loser["type"])
         links = [l for l in _LINK_RE.findall(loser.get("text", "")) if l not in winner.get("text", "")]
         if links:
             winner = dict(winner, text=f'{winner["text"]} [Links: {", ".join(dict.fromkeys(links))}]')
