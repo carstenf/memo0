@@ -111,11 +111,10 @@ def test_observations_follow_their_facts(unlocked):
     hits = lambda x, **kw: inst.call("fact_recall", query=mark(f"{x} runbook"), **kw)["results"]  # noqa: E731
     shown = lambda x, link: any(h["type"] == "observation" and f"{x}/{link}" in h["text"] for h in hits(x))  # noqa: E731
 
-    def observed(x):  # ids of a fact on a fresh topic and, once Hindsight has consolidated it, of its observation
+    def observed(x):  # ids of a fact on a fresh topic and its observation, both shown once Hindsight consolidated it
         inst.call("fact_retain", text=f"The {x} runbook is described in memo0://wiki/{x}/old.md.")
-        ids = {"world": next(h["id"] for h in hits(x) if h["type"] == "world")}
         inst.wait(lambda: shown(x, "old"), 300, 5)
-        return ids | {h["type"]: h["id"] for h in hits(x) if h["type"] == "observation"}
+        return {h["type"]: h["id"] for h in hits(x) if x in h["text"]}
     x, y, z = uid("kiwi"), uid("kiwi"), uid("kiwi")
     inst.call("fact_edit", fact_id=observed(x)["world"], text=f"The {x} runbook is described in memo0://wiki/{x}/new.md.")
     inst.wait(lambda: shown(x, "new"), 300, 5)
