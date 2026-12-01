@@ -1,7 +1,7 @@
 # memo0
 
 One instance = one encrypted vault (docs, wiki, todos, facts) behind an MCP server and a small web page.
-Agent rules: `skill/SKILL.md`. Host setup for a real instance (swap, ports, Caddy, backups): `docs/host-steps.md`.
+Usage rules come from the server (MCP instructions and tool descriptions). Host setup for a real instance (swap, ports, Caddy, backups): `docs/host-steps.md`.
 
 ## Start
 

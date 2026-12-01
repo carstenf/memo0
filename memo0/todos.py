@@ -51,7 +51,7 @@ def todo_list(project: str | None = None) -> list[dict[str, Any]]:
 def todo_add(project: str, item: str, context: str | None = None) -> dict[str, Any]:
     """Add an open item to todos/<project>.md (created with the context line if new) and update todos/offen.md.
 
-    Every todo serves a running goal: name it in context when you start a project page.
+    Every todo serves a running goal: name it in context when you start a project page; goal unclear -> ask the owner.
     """
     require("wiki:w")
     rel, item = page_of(project), " ".join(item.split())

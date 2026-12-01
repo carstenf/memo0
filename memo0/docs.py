@@ -151,7 +151,8 @@ def ingest_inbox(filename: str, title, doc_type, valid_from=None, valid_to=None,
     """Ingest a PDF from the exchange folder into the vault; the source file is deleted after success."""
     src = INBOX / filename
     if "/" in filename or filename.startswith(".") or not src.is_file():
-        raise IngestError(f"no file {filename!r} in the exchange folder")
+        raise IngestError(f"no file {filename!r} in the exchange folder: ask the owner for the exact filename, "
+                          "or the owner uses the upload page (settings page)")
     res = ingest_pdf(src.read_bytes(), title, doc_type, valid_from, valid_to, replaces, note, filename, "inbox")
     src.unlink()
     return {**res, "inbox": f"{filename} was deleted from the exchange folder; the plaintext now lies only in the vault"}
