@@ -111,7 +111,10 @@ def ensure_layout():
     if not TOKENS.exists():
         TOKENS.write_text(json.dumps({"tokens": []}))
     tempfile.tempdir = str(PLAIN / "tmp")
-    index_all()
+    try:  # best effort: e.g. a stale .git/index.lock must not block start or unlock; the next wiki_write regenerates it
+        index_all()
+    except Exception as e:
+        print(f"index regeneration skipped: {type(e).__name__}", flush=True)
 
 
 async def vault_cmd(cmd: str, pw: str = "") -> str:
