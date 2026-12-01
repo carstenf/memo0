@@ -127,8 +127,30 @@ def test_observations_follow_their_facts(unlocked):
     inst.call("fact_forget", fact_id=observed(y)[0])
     assert not any(y in h["text"] for h in hits(y) + obs(y))
     fact, o = observed(z)
+    assert "fact_forget on it re-derives it" in tool_error(inst, "fact_edit", fact_id=o, text="x")
     assert inst.call("fact_forget", fact_id=o)["sources"] == [fact] and o not in [h["id"] for h in obs(z)]
-    assert "re-derived" in tool_error(inst, "fact_forget", fact_id=o, undo=True)
+    for tool, args in (("fact_forget", {"undo": True}), ("fact_edit", {"text": "x"})):
+        assert "fact_recall again; a re-derived observation gets a new id" in tool_error(inst, tool, fact_id=o, **args)
+
+
+def test_observation_edge_cases(unlocked):
+    """Delta review A round 25: a fact and an observation that differ in a link both stay in recall, each with its own
+    id, type and text (D3); an observation without source facts is not re-derived (D1). Hindsight answers stubbed."""
+    f = {"id": "f", "type": "world", "text": "The X runbook is described in memo0://wiki/x/new.md."}
+    o = {"id": "o", "type": "observation", "text": "The X runbook is described in memo0://wiki/x/old.md."}
+    out = unlocked.compose("exec", "-T", "mcp", "python", "-c", """if 1:
+        import asyncio, json, sys, memo0.mcp as m
+        f, o = json.loads(sys.argv[1])
+        print(json.dumps([m._dedupe_facts([o, f]), m._dedupe_facts([f, o])]))
+        async def hs(method, path, body=None):
+            return {"type": "observation", "source_memory_ids": []}
+        m._hs_req, _ = hs, m._scopes.set(frozenset({"facts:w"}))
+        try:
+            asyncio.run(m.fact_forget("00000000-0000-0000-0000-000000000000"))
+        except ValueError as e:
+            print(e)""", json.dumps([f, o])).stdout.splitlines()
+    assert json.loads(out[0]) == [[o, f], [f, o]]
+    assert out[1] == "this observation has no source facts; memo0 cannot re-derive it - tell the owner"
 
 
 def test_fact_retain_reports_nothing_stored(unlocked):

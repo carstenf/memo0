@@ -369,10 +369,13 @@ _UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 async def _get_curatable(fact_id: str, observation: bool = False) -> dict[str, Any]:
     if not _UUID_RE.fullmatch(fact_id or ""):
         raise ValueError("fact_id must be the full id from fact_recall")
-    mem = await _hs_req("GET", f"/memories/{fact_id}")
+    try:
+        mem = await _hs_req("GET", f"/memories/{fact_id}")
+    except ValueError:  # 404
+        raise ValueError("fact not found - fact_recall again; a re-derived observation gets a new id") from None
     if mem.get("type") not in ("world", "experience") + (("observation",) if observation else ()):
         raise ValueError("observations are derived and cannot be changed directly; "
-                         "forget or edit the underlying facts instead")
+                         "fact_forget on it re-derives it and names its source facts - edit or forget those")
     return mem
 
 
@@ -384,14 +387,13 @@ async def fact_forget(fact_id: str, reason: str | None = None, undo: bool = Fals
     forgotten facts. An observation is re-derived from its source facts (named in the reply; edit or forget those).
     """
     require("facts:w")
-    try:
-        mem = await _get_curatable(fact_id, observation=True)
-    except ValueError as e:  # a re-derived observation's id is gone
-        raise ValueError(f"{e}{' (a re-derived observation has nothing to restore)' if undo else ''}") from None
+    mem = await _get_curatable(fact_id, observation=True)
     if mem["type"] == "observation":
         if undo:
             raise ValueError("an observation is re-derived from its source facts; there is nothing to restore")
         sources = mem.get("source_memory_ids") or []
+        if not sources:
+            raise ValueError("this observation has no source facts; memo0 cannot re-derive it - tell the owner")
         for src in sources:  # Hindsight drops the observations of each source and consolidates them again
             await _hs_req("DELETE", f"/memories/{src}/observations")
         return {"ok": True, "id": fact_id, "state": "re-derived", "sources": sources}
@@ -456,17 +458,17 @@ def _restore_links(res):
 _SUFFIX_RE = re.compile(r"\s*(\| (When|Involving|Where):[^|]*|\[Links: [^\]]*\])")
 
 
-def _norm_fact(text: str) -> str:
+def _norm_fact(text: str, links: bool = False) -> str:
     t = _SUFFIX_RE.sub("", text or "")
-    t = _LINK_RE.sub("", t)
+    t = t if links else _LINK_RE.sub("", t)
     return re.sub(r"[\W_]+", " ", t).strip().lower()
 
 
 def _dedupe_facts(results: list) -> list:
     """Drop near-duplicates (e.g. a world fact and its observation with the same wording).
 
-    Keeps the rank of the first hit and a fact's id over its observation's, but the more complete text; links of dropped
-    twins are merged.
+    Keeps the rank of the first hit and the more complete text; links of dropped twins are merged. A fact and an
+    observation are twins only with equal text incl. links, and then the fact's id and type are kept.
     """
     kept: list[tuple[str, dict]] = []
     for r in results:
@@ -478,6 +480,10 @@ def _dedupe_facts(results: list) -> list:
             kept.append((n, r))
             continue
         kn, kr = kept[twin]
+        mixed = (r.get("type") == "observation") != (kr.get("type") == "observation")
+        if mixed and _norm_fact(r.get("text", ""), links=True) != _norm_fact(kr.get("text", ""), links=True):
+            kept.append((n, r))  # a fact and an observation that differ (e.g. in a link): both stay as they are
+            continue
         winner, loser = (r, kr) if len(n) > len(kn) else (kr, r)
         if winner.get("type") == "observation" and loser.get("type") != "observation":  # keep the editable fact's id
             winner = dict(winner, id=loser["id"], type=loser["type"])
