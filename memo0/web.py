@@ -28,7 +28,7 @@ from starlette.routing import Route
 
 from . import docs, keys, todos  # noqa: F401 (todos registers the todo tools)
 from .config import CFG, HINDSIGHT_URL, KEYS, LLM_KEY, PLAIN, SETTINGS, TOKENS, WIKI
-from .mcp import LAST_ACTIVITY, auth_wrapper, index_all, lock_file, mcp, vault_unlocked, write_file
+from .mcp import LAST_ACTIVITY, auth_wrapper, ensure_sample, index_all, lock_file, mcp, vault_unlocked, write_file
 
 COOKIE = "memo0_session"
 P = urlsplit(CFG["public_url"]).path.rstrip("/")  # path prefix when served under a sub-path (Caddy strips it)
@@ -112,6 +112,7 @@ def ensure_layout():
         TOKENS.write_text(json.dumps({"tokens": []}))
     tempfile.tempdir = str(PLAIN / "tmp")
     try:  # best effort: e.g. a stale .git/index.lock must not block start or unlock; the next wiki_write regenerates it
+        ensure_sample()
         index_all()
     except Exception as e:
         print(f"index regeneration skipped: {type(e).__name__}", flush=True)
@@ -311,13 +312,42 @@ async def wiki(request: Request):
     # kept because Otter's templates write href="/<page>" without its mount (SCRIPT_NAME): sidebar tree
     # menutree.html:18-30 and wiki.py:552; add the mount (no upstream fix, decision 2026-11-24 21:51)
     body = re.sub(rb'href="/(?!' + re.escape(MOUNT[1:]) + rb'/)', b'href="' + MOUNT + b'/', await up.aread())
-    # memo0:// links in pages: documents to the PDF view, pages to their Otter page (the stored text stays as it is)
-    body = re.sub(rb'href="memo0://doc/([^"/]+)"', b'href="' + P.encode() + rb'/docs/\1"', body)
-    body = re.sub(rb'href="memo0://wiki/([^"]+?)(?:\.md)?"', b'href="' + MOUNT + rb'/\1"', body)
+    body = link_memo0(body)
     await up.aclose()
     resp = Response(body, up.status_code)
     resp.raw_headers = [h for h in hdrs if h[0] != b"content-length"] + [(b"content-length", str(len(body)).encode())]
     return resp
+
+
+M0 = rb"memo0://(?:doc/[^\"'&#\s</]+|wiki/[^\"'&#\s<]+)(?:#[^\"'&\s<]*)?"
+NO_LINK = re.compile(rb"<(/?)(a|code|pre|script|style|textarea|title)\b", re.I)
+
+
+def m0_url(target: bytes) -> bytes:
+    """memo0://doc/<id> -> the current version's PDF, memo0://wiki/<path>[.md] -> its Otter page; #anchor kept."""
+    target, _, frag = target.partition(b"#")
+    kind, path = target[8:].split(b"/", 1)
+    url = P.encode() + b"/docs/" + path + b"/current" if kind == b"doc" else MOUNT + b"/" + path.removesuffix(b".md")
+    return url + (b"#" + frag if frag else b"")
+
+
+def bare_link(m) -> bytes:
+    t = m[0].rstrip(b".,;:!?)")  # sentence punctuation after the link is not part of it
+    return b'<a href="' + m0_url(t) + b'">' + t + b"</a>" + m[0][len(t):]
+
+
+def link_memo0(body: bytes) -> bytes:
+    """memo0:// hrefs and bare memo0:// text in a rendered page become links (the stored text stays as it is)."""
+    body = re.sub(rb'href="(' + M0 + rb')"', lambda m: b'href="' + m0_url(m[1]) + b'"', body)
+    out, skip = [], 0
+    for part in re.split(rb"(<[^>]*>)", body):  # text between tags only, not inside links, code or the editor
+        if part.startswith(b"<"):
+            if m := NO_LINK.match(part):
+                skip = max(0, skip + (-1 if m[1] else 1))
+        elif not skip and b"memo0://" in part:
+            part = re.sub(M0, bare_link, part)
+        out.append(part)
+    return b"".join(out)
 
 
 async def documents(request: Request):
@@ -325,8 +355,9 @@ async def documents(request: Request):
     if r := refuse(request):
         return r
     if (doc_id := request.path_params.get("doc_id")) is not None:
-        if (cur := await anyio.to_thread.run_sync(docs.current_version, doc_id)) != doc_id:
-            return RedirectResponse(f"{P}/docs/{cur}", 302)  # a link to a replaced document opens its current version
+        if request.url.path.endswith("/current") and (cur := await anyio.to_thread.run_sync(docs.current_version,
+                                                                                               doc_id)) != doc_id:
+            return RedirectResponse(f"{P}/docs/{cur}", 302)  # wiki links open the current version of a document
         if not (f := docs.ORIG / f"{doc_id}.pdf").is_file():
             return page("<p>No such document.</p>", 404)
         return Response(f.read_bytes(), media_type="application/pdf",
@@ -374,7 +405,7 @@ web = Starlette(routes=[
     Route("/setup", setup, methods=["POST"]), Route("/unlock", unlock, methods=["POST"]),
     Route("/lock", lock, methods=["POST"]), Route("/status", status),
     Route("/wiki/{path:path}", wiki, methods=["GET", "POST"]), Route("/docs", documents),
-    Route("/docs/{doc_id}", documents),
+    Route("/docs/{doc_id}", documents), Route("/docs/{doc_id}/current", documents),
     Route("/upload", upload, methods=["POST"]), Route("/llm-key", llm_key, methods=["POST"]),
     Route("/unlock.js", lambda r: Response(UNLOCK_JS, media_type="text/javascript")), Route("/passkey", passkey_info),
     Route("/passkey/register", passkey_register, methods=["POST"]),

@@ -11,4 +11,4 @@ memo0-migrate = "memo0.migrate:main"
 
 [tool.setuptools]
 packages = ["memo0"]
-package-data = {memo0 = ["unlock.js"]}
+package-data = {memo0 = ["unlock.js", "themenseite.md"]}

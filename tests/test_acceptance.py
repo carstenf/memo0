@@ -868,6 +868,7 @@ def test_sample_topic_page(unlocked):  # review B D7: every instance has the pag
         assert r["ok"] is True and not r.get("hints"), r
         inst.sh("mcp", f'cd "$MEMO0_VAULT/wiki" && git rm -q {path} && git -c user.name=t -c user.email=t@m commit -qm rm')
         restart_mcp(inst)
+    assert inst.unlock().status_code == 200  # new session after the restart (as in test_a25_index_on_start_and_unlock)
 
 
 API = "pgrep -u hindsight -f hindsight-api"

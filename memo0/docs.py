@@ -207,14 +207,19 @@ def get_doc(conn, doc_id: str):
     return d
 
 
+def chain(conn, doc_id: str) -> list[str]:
+    """doc_id and the documents that replace it, in order (stops at a repeat)."""
+    ids = [doc_id]
+    while (r := conn.execute("SELECT replaced_by FROM documents WHERE doc_id=?", (ids[-1],)).fetchone()) and r[0] \
+            and r[0] not in ids:
+        ids.append(r[0])
+    return ids
+
+
 def current_version(doc_id: str) -> str:
     """End of the replacement chain (doc_id itself if it is not replaced)."""
-    seen = {doc_id}
     with db() as conn:
-        while (r := conn.execute("SELECT replaced_by FROM documents WHERE doc_id=?", (doc_id,)).fetchone()) and r[0] \
-                and r[0] not in seen:
-            seen.add(doc_id := r[0])
-    return doc_id
+        return chain(conn, doc_id)[-1]
 
 
 def parse_pages(spec: str, n: int) -> list[int]:
@@ -260,8 +265,9 @@ def set_meta(doc_id: str, replaces=None, **meta) -> dict:
         check_meta(new["title"], new["type"], new["valid_from"], new["valid_to"])
         if replaces:
             get_doc(conn, replaces)
-            if replaces == doc_id:
-                raise IngestError("a document cannot replace itself")
+            if replaces in chain(conn, doc_id):
+                raise IngestError(f"replacement cycle: {replaces} is {doc_id} or already replaces it; nothing changed - "
+                                  "check the direction with the owner")
             conn.execute("UPDATE documents SET status='replaced', replaced_by=? WHERE doc_id=?", (doc_id, replaces))
         if meta:
             conn.execute(f"UPDATE documents SET {', '.join(f'{k}=?' for k in meta)} WHERE doc_id=?",
