@@ -468,7 +468,7 @@ def _dedupe_facts(results: list) -> list:
     """Drop near-duplicates (e.g. a world fact and its observation with the same wording).
 
     Keeps the rank of the first hit and the more complete text; links of dropped twins are merged. A fact and an
-    observation are twins only with equal text incl. links, and then the fact's id and type are kept.
+    observation are twins only with equal text and equal links (suffix included); then the fact's id and type are kept.
     """
     kept: list[tuple[str, dict]] = []
     for r in results:
@@ -481,7 +481,9 @@ def _dedupe_facts(results: list) -> list:
             continue
         kn, kr = kept[twin]
         mixed = (r.get("type") == "observation") != (kr.get("type") == "observation")
-        if mixed and _norm_fact(r.get("text", ""), links=True) != _norm_fact(kr.get("text", ""), links=True):
+        rt, kt = r.get("text", ""), kr.get("text", "")
+        if mixed and (_norm_fact(rt, links=True) != _norm_fact(kt, links=True)
+                      or set(_extract_links(rt)) != set(_extract_links(kt))):  # links incl. [Links: ...] suffix
             kept.append((n, r))  # a fact and an observation that differ (e.g. in a link): both stay as they are
             continue
         winner, loser = (r, kr) if len(n) > len(kn) else (kr, r)

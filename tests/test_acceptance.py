@@ -134,22 +134,23 @@ def test_observations_follow_their_facts(unlocked):
 
 
 def test_observation_edge_cases(unlocked):
-    """Delta review A round 25: a fact and an observation that differ in a link both stay in recall, each with its own
-    id, type and text (D3); an observation without source facts is not re-derived (D1). Hindsight answers stubbed."""
+    """Delta review A round 25: a fact and an observation that differ in a link (inline or [Links:] suffix) both stay in
+    recall, each with its own id, type and text (D3, P1); an observation without source facts is not re-derived (D1). Hindsight answers stubbed."""
     f = {"id": "f", "type": "world", "text": "The X runbook is described in memo0://wiki/x/new.md."}
     o = {"id": "o", "type": "observation", "text": "The X runbook is described in memo0://wiki/x/old.md."}
+    f2, o2 = (dict(d, text=f"The X runbook is in the wiki. [Links: memo0://wiki/x/{p}.md]") for d, p in ((f, "new"), (o, "old")))
     out = unlocked.compose("exec", "-T", "mcp", "python", "-c", """if 1:
         import asyncio, json, sys, memo0.mcp as m
-        f, o = json.loads(sys.argv[1])
-        print(json.dumps([m._dedupe_facts([o, f]), m._dedupe_facts([f, o])]))
+        f, o, f2, o2 = json.loads(sys.argv[1])
+        print(json.dumps([m._dedupe_facts(p) for p in ([o, f], [f, o], [o2, f2], [f2, o2])]))
         async def hs(method, path, body=None):
             return {"type": "observation", "source_memory_ids": []}
         m._hs_req, _ = hs, m._scopes.set(frozenset({"facts:w"}))
         try:
             asyncio.run(m.fact_forget("00000000-0000-0000-0000-000000000000"))
         except ValueError as e:
-            print(e)""", json.dumps([f, o])).stdout.splitlines()
-    assert json.loads(out[0]) == [[o, f], [f, o]]
+            print(e)""", json.dumps([f, o, f2, o2])).stdout.splitlines()
+    assert json.loads(out[0]) == [[o, f], [f, o], [o2, f2], [f2, o2]]
     assert out[1] == "this observation has no source facts; memo0 cannot re-derive it - tell the owner"
 
 
