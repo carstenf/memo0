@@ -195,9 +195,16 @@ mcp = FastMCP(
         ' pages, pages with date/version/run in the path, or handover pages are merged into the best existing page '
         'BEFORE your own update; old pages get "Abgeloest durch memo0://wiki/<new>" at the top, their pointer facts '
         'move (fact_edit), then tell the owner in one line what was merged; old pages are deleted only after the '
-        'owner\'s OK per page. Topic page: "# <Title>", current state on top, then "## Verlauf" with short dated '
-        'entries; a new run or version is a section there. A closed study is a report under berichte/ or studien/, '
-        'not edited later, always linked from its topic page. No work state in the wiki (handover, run status -> '
+        'owner\'s OK per page. Topic page: "# <Title>", then the synthesis: Kernaussagen (3-5), Wiederverwendbar (rules, '
+        'tools, building blocks beyond the project), Was funktioniert hat / was nicht (each number with its '
+        'conditions: period, n, gross/net, confirmed or exploratory), Offen, optional Lesehilfe for abbreviations; '
+        'then "## Verlauf" with short dated entries (a new run or version is an entry there). Sample: '
+        'memo0://wiki/vorlagen/themenseite.md. Consolidating means rewriting, not moving: first read the linked '
+        'reports and result files you can reach, collect, then cut. After a consolidation a fresh subagent without '
+        'prior knowledge reads only the top part and answers "What holds? What is reusable? What is open?"; if it '
+        'cannot, improve the page (no subagent possible: tell the owner). A closed study is a report under berichte/ '
+        'or studien/, not edited later, always linked from its topic page; on request file a finished report PDF as '
+        'a document (replaces only after the owner confirmed) and link it as memo0://doc/<doc_id>. No work state in the wiki (handover, run status -> '
         'todos or state files). Link only to existing pages.\n'
         'Todos: one page per project, its running goal as context; done items are deleted (todo_done), not ticked; '
         'todos/offen.md is kept by memo0.\n'
@@ -266,6 +273,10 @@ def wiki_write(path: str, content: str, expected_version: str | None = None, con
     Paths lowercase topic/sub-topic.md. List sources (URLs, memo0://doc/<doc_id> + page).
     confirm_new: create although similar pages exist (see the reply).
     confirm_new_folder: create a new top-level folder or a root page (only after the owner agreed).
+    Topic pages (not studien/, berichte/, todos/): "# Title", Kernaussagen (3-5), Wiederverwendbar,
+    Was funktioniert hat / was nicht (numbers with conditions), Offen, then "## Verlauf" with dated entries.
+    After a consolidation a fresh subagent reads only the top part and must say what holds, what is reusable, what is open.
+    The page is always written; hints in the reply name what the page still lacks - fix them.
     """
     require("wiki:w")
     full = safe_path(path)
@@ -287,7 +298,29 @@ def wiki_write(path: str, content: str, expected_version: str | None = None, con
         return refused
     write_file(full, data)
     commit(f"wiki_write {path}", path, *update_index(path))
-    return {"ok": True, "path": path, "version": blob_version(data)}
+    hints = topic_hints(path, content)
+    return {"ok": True, "path": path, "version": blob_version(data), **({"hints": hints} if hints else {})}
+
+
+def topic_hints(path: str, content: str) -> list[str]:
+    """Soft check of a topic page (not under studien/, berichte/, todos/): what the synthesis on top still lacks."""
+    if {"studien", "berichte", "todos"} & set(Path(path).parts[:-1]):
+        return []
+    m = re.search(r"^## Verlauf\b", content, re.M)
+    top, hints = content[:m.start()] if m else content, []
+    if not m:
+        hints.append("no '## Verlauf' section: keep the synthesis on top, put short dated entries below '## Verlauf'")
+    elif not re.sub(r"^# .*$", "", top, flags=re.M).strip():
+        hints.append("nothing above '## Verlauf': write the synthesis (Kernaussagen, Wiederverwendbar, Was funktioniert "
+                     "hat / was nicht, Offen) above it")
+    elif len(content) > 3000 and len(top) < len(content) / 4:
+        hints.append("the part above '## Verlauf' is under 25 % of the page: rewrite the synthesis from the Verlauf and "
+                     "the linked reports, then shorten the Verlauf")
+    for section, todo in (("Kernaussagen", "add 3-5 Kernaussagen on top"),
+                          ("Wiederverwendbar", "add what is reusable beyond the project")):
+        if section not in top:
+            hints.append(f"no '{section}' above '## Verlauf': {todo}")
+    return hints
 
 
 @mcp.tool()

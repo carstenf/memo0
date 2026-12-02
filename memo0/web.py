@@ -311,6 +311,9 @@ async def wiki(request: Request):
     # kept because Otter's templates write href="/<page>" without its mount (SCRIPT_NAME): sidebar tree
     # menutree.html:18-30 and wiki.py:552; add the mount (no upstream fix, decision 2026-11-24 21:51)
     body = re.sub(rb'href="/(?!' + re.escape(MOUNT[1:]) + rb'/)', b'href="' + MOUNT + b'/', await up.aread())
+    # memo0:// links in pages: documents to the PDF view, pages to their Otter page (the stored text stays as it is)
+    body = re.sub(rb'href="memo0://doc/([^"/]+)"', b'href="' + P.encode() + rb'/docs/\1"', body)
+    body = re.sub(rb'href="memo0://wiki/([^"]+?)(?:\.md)?"', b'href="' + MOUNT + rb'/\1"', body)
     await up.aclose()
     resp = Response(body, up.status_code)
     resp.raw_headers = [h for h in hdrs if h[0] != b"content-length"] + [(b"content-length", str(len(body)).encode())]
@@ -322,6 +325,8 @@ async def documents(request: Request):
     if r := refuse(request):
         return r
     if (doc_id := request.path_params.get("doc_id")) is not None:
+        if (cur := await anyio.to_thread.run_sync(docs.current_version, doc_id)) != doc_id:
+            return RedirectResponse(f"{P}/docs/{cur}", 302)  # a link to a replaced document opens its current version
         if not (f := docs.ORIG / f"{doc_id}.pdf").is_file():
             return page("<p>No such document.</p>", 404)
         return Response(f.read_bytes(), media_type="application/pdf",

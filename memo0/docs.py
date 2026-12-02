@@ -207,6 +207,16 @@ def get_doc(conn, doc_id: str):
     return d
 
 
+def current_version(doc_id: str) -> str:
+    """End of the replacement chain (doc_id itself if it is not replaced)."""
+    seen = {doc_id}
+    with db() as conn:
+        while (r := conn.execute("SELECT replaced_by FROM documents WHERE doc_id=?", (doc_id,)).fetchone()) and r[0] \
+                and r[0] not in seen:
+            seen.add(doc_id := r[0])
+    return doc_id
+
+
 def parse_pages(spec: str, n: int) -> list[int]:
     pages = set()
     for part in str(spec).replace(" ", "").split(","):
