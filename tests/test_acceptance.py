@@ -777,11 +777,13 @@ def test_a33_memo0_links_in_wiki_view(unlocked):
     inst, pdf, target = unlocked, text_pdf(["A33 Bericht."]), uid("a33 ziel ")
     d = upload_ok(inst, pdf, title=mark(uid("A33-")), type="other")["doc_id"]
     inst.call("wiki_write", path="a/b.md", content=f"# B\n{target}\n", confirm_new_folder=True, confirm_new=True)
-    content = f"# A33 Links\n\n[Bericht](memo0://doc/{d}) und [Seite B](memo0://wiki/a/b.md)\n"
+    content = (f"# A33 Links\n\n[Bericht](memo0://doc/{d}) und [Seite B](memo0://wiki/a/b.md)\n\n"
+               f"Bare: memo0://doc/{d} und memo0://wiki/a/b.md#x\n")
     inst.call("wiki_write", path="a/a33-links.md", content=content, confirm_new=True)
     r = inst.web.get("/wiki/a/a33-links", auth=inst.auth())
     hrefs = re.findall(r'href="([^"]*)"', r.text)
-    assert r.status_code == 200 and f"/docs/{d}" in hrefs and "/wiki/a/b" in hrefs, hrefs
+    assert r.status_code == 200 and hrefs.count(f"/docs/{d}/current") == 2 and "/wiki/a/b" in hrefs, hrefs
+    assert "/wiki/a/b#x" in hrefs, hrefs
     assert not any(h.startswith("memo0://") for h in hrefs)
     f = inst.web.get(f"/docs/{d}", auth=inst.auth())
     assert f.status_code == 200 and f.content == pdf and f.headers["content-type"].startswith("application/pdf")
@@ -792,15 +794,28 @@ def test_a33_memo0_links_in_wiki_view(unlocked):
 
 
 def test_a34_replaced_document_redirects_to_current(unlocked):
-    inst, pdf = unlocked, text_pdf(["A34 C."])
-    a = upload_ok(inst, text_pdf(["A34 A."]), title=mark(uid("A34-A-")), type="other")["doc_id"]
+    inst, pdf, pdf_a = unlocked, text_pdf(["A34 C."]), text_pdf(["A34 A."])
+    a = upload_ok(inst, pdf_a, title=mark(uid("A34-A-")), type="other")["doc_id"]
     b = upload_ok(inst, text_pdf(["A34 B."]), title=mark(uid("A34-B-")), type="other", replaces=a)["doc_id"]
     c = upload_ok(inst, pdf, title=mark(uid("A34-C-")), type="other", replaces=b)["doc_id"]
     for old in (a, b):
-        r = inst.web.get(f"/docs/{old}", auth=inst.auth())
+        r = inst.web.get(f"/docs/{old}/current", auth=inst.auth())
         assert r.status_code == 302 and r.headers["location"] == f"/docs/{c}", (old, r.status_code, r.headers)
-    r = inst.web.get(f"/docs/{c}", auth=inst.auth())
-    assert r.status_code == 200 and r.content == pdf and r.headers["content-type"].startswith("application/pdf")
+    for d, data in ((c, pdf), (a, pdf_a)):  # /docs/<c>/current is c itself; /docs/<a> is exactly a (documents list)
+        r = inst.web.get(f"/docs/{d}/current" if d == c else f"/docs/{d}", auth=inst.auth())
+        assert r.status_code == 200 and r.content == data and r.headers["content-type"].startswith("application/pdf")
+    assert inst.web.get(f"/docs/{a}/current").status_code == 401
+    assert inst.web.get("/docs/doc-0000000000/current", auth=inst.auth()).status_code == 404
+
+
+def test_replacement_cycle_refused(unlocked):  # review A D-A1: B replaces A, then A replaces B -> redirect loop
+    inst = unlocked
+    a = upload_ok(inst, text_pdf(["Cycle A."]), title=mark(uid("Cycle-A-")), type="other")["doc_id"]
+    b = upload_ok(inst, text_pdf(["Cycle B."]), title=mark(uid("Cycle-B-")), type="other", replaces=a)["doc_id"]
+    before = (doc(inst, a), doc(inst, b))
+    msg = tool_error(inst, "docs_set_meta", doc_id=a, replaces=b, note="x")
+    assert "cycle" in msg and "owner" in msg, msg
+    assert (doc(inst, a), doc(inst, b)) == before
 
 
 TOP_SECTIONS = ("Kernaussagen", "Wiederverwendbar", "Was funktioniert hat", "Offen", "## Verlauf")
@@ -810,12 +825,13 @@ def test_a35_topic_page_rules(unlocked):
     text = mcp_result(unlocked, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
                                                "clientInfo": {"name": "a35", "version": "1"}})["instructions"]
     assert len(text) <= 3000, len(text)
-    for need in TOP_SECTIONS + ("subagent", "vorlagen/themenseite.md", "memo0://doc/"):
-        assert need in text, need
     t = text.lower()
-    assert re.search(r"rewrit.{0,150}read.{0,80}report", t, re.S) and re.search(r"report.{0,60}as a document", t, re.S)
-    w = next(x["description"] for x in mcp_result(unlocked, "tools/list")["tools"] if x["name"] == "wiki_write")
-    assert len(w) <= 2000 and all(need in w for need in TOP_SECTIONS + ("subagent",)), w
+    assert "vorlagen/themenseite.md" in t and re.search(r"page shape.{0,40}wiki_write", t, re.S), text
+    assert re.search(r"rewrit.{0,150}read.{0,80}report", t, re.S), text
+    d = {x["name"]: x["description"] for x in mcp_result(unlocked, "tools/list")["tools"]}
+    w = d["wiki_write"]
+    assert len(w) <= 2000 and all(need in w for need in TOP_SECTIONS + ("subagent", "](memo0://doc/")), w
+    assert re.search(r"report.{0,80}type report", d["docs_ingest_inbox"], re.S), d["docs_ingest_inbox"]
 
 
 def test_a36_topic_page_hints(unlocked):
@@ -824,9 +840,8 @@ def test_a36_topic_page_hints(unlocked):
     top = ("# T\n\n## Kernaussagen\n- k\n\n## Wiederverwendbar\n- w\n\n## Was funktioniert hat / was nicht\n- f\n\n"
            "## Offen\n- o\n\n")
     verlauf = "## Verlauf\n- 2026-12-01: v\n"
-    big = (top.ljust(500, "x") + "\n" + verlauf + "- 2026-11-30: eintrag mit etwas mehr text\n" * 100)[:4000]
     faulty = {"kein-verlauf": (top, r"no '## verlauf'"), "verlauf-zuerst": ("# T\n\n" + verlauf, r"nothing above '## verlauf'"),
-              "oben-klein": (big, r"25 %"), "ohne-kernaussagen": (top.replace("Kernaussagen", "Kern") + verlauf, r"no 'kernaussagen'"),
+              "ohne-kernaussagen": (top.replace("Kernaussagen", "Kern") + verlauf, r"no 'kernaussagen'"),
               "ohne-wiederverwendbar": (top.replace("Wiederverwendbar", "Bausteine") + verlauf, r"no 'wiederverwendbar'")}
     write = lambda path, content: inst.call("wiki_write", path=path, content=content, confirm_new=True,  # noqa: E731
                                             confirm_new_folder=True)
@@ -834,12 +849,25 @@ def test_a36_topic_page_hints(unlocked):
         r = write(f"trading/a36-{name}.md", content)
         hints = r.get("hints") or []
         assert r["ok"] is True and re.search(rx, " ".join(hints).lower()), (name, r)
-        assert name == "verlauf-zuerst" or len(hints) == 1, (name, hints)
+        assert len(hints) == 1, (name, hints)
         for folder in ("trading/studien", "trading/berichte", "todos"):
             r = write(f"{folder}/a36-{name}.md", content)
             assert r["ok"] is True and not r.get("hints"), (folder, name, r)
     r = write("trading/a36-komplett.md", top + verlauf)
     assert r["ok"] is True and not r.get("hints"), r
+    r = write("trading/a36-alt.md", "# Alt\n\nAbgeloest durch memo0://wiki/trading/a36-komplett.md\n")
+    assert r["ok"] is True and not r.get("hints"), r
+
+
+def test_sample_topic_page(unlocked):  # review B D7: every instance has the page the instructions point to
+    inst, path = unlocked, "vorlagen/themenseite.md"
+    for _ in range(2):  # fresh vault, then missing again after a start
+        sample = page(inst, path)
+        assert sample["exists"] and "[themenseite.md](themenseite.md)" in page(inst, "vorlagen/_index.md")["content"]
+        r = inst.call("wiki_write", path=path, content=sample["content"], expected_version=sample["version"])
+        assert r["ok"] is True and not r.get("hints"), r
+        inst.sh("mcp", f'cd "$MEMO0_VAULT/wiki" && git rm -q {path} && git -c user.name=t -c user.email=t@m commit -qm rm')
+        restart_mcp(inst)
 
 
 API = "pgrep -u hindsight -f hindsight-api"
