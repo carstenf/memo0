@@ -12,6 +12,7 @@ import os
 import re
 from pathlib import Path
 import secrets
+import signal
 import subprocess
 import tempfile
 import time
@@ -118,7 +119,23 @@ def ensure_layout():
         print(f"index regeneration skipped: {type(e).__name__}", flush=True)
 
 
-async def vault_cmd(cmd: str, pw: str = "") -> str:
+SEEN = {"state": None, "fifo": None}  # vault state as last logged or found at start, controller FIFO inode then
+
+
+def fifo_inode():
+    try:
+        return os.stat(keys.CTL / "cmd").st_ino
+    except OSError:
+        return None
+
+
+def log_vault(event: str, cause: str):
+    """Lock log (PRD v1.5 3.5): one line per event, never content or secrets."""
+    SEEN.update(state="unlocked" if event == "unlocked" else "locked", fifo=fifo_inode())
+    print(f"memo0 vault {event} cause={cause} at={time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}", flush=True)
+
+
+async def vault_cmd(cmd: str, pw: str = "", cause: str = "") -> str:
     async with VAULT_LOCK:
         r = await anyio.to_thread.run_sync(keys.command, cmd, pw)
         if r == "unlocked":
@@ -126,7 +143,36 @@ async def vault_cmd(cmd: str, pw: str = "") -> str:
             LAST_ACTIVITY[0] = time.time()
         if r == "locked":
             SESSIONS.clear()
+        if cmd in ("init", "unlock"):
+            log_vault("unlocked" if r == "unlocked" else "unlock-failed", cause)
+        elif r in ("locked", "wiped"):
+            log_vault("locked", cause)
         return r
+
+
+def fifo_reader() -> bool:
+    """Is the vault controller listening? Opening without writing gives it EOF; its reply "unknown" is removed."""
+    try:
+        os.close(os.open(keys.CTL / "cmd", os.O_WRONLY | os.O_NONBLOCK))
+    except OSError:  # ENXIO: no reader
+        return False
+    time.sleep(0.5)
+    (keys.CTL / "reply").unlink(missing_ok=True)
+    return True
+
+
+async def external_change() -> str | None:
+    """Cause of a lock mcp did not send: the vault container stopped or restarted (FIFO without reader, or a new FIFO:
+    vault.sh recreates it at start) or its loop reset a dead mount (same FIFO, reader present)."""
+    lost = lambda: SEEN["state"] == "unlocked" and keys.state() == "locked" and not VAULT_LOCK.locked()  # noqa: E731
+    if not lost():
+        return None
+    await asyncio.sleep(3)  # a stopping vault container has exited by then
+    if not lost():
+        return None
+    async with VAULT_LOCK:
+        reader = await anyio.to_thread.run_sync(fifo_reader)
+    return "dead-mount" if reader and fifo_inode() == SEEN["fifo"] else "vault-stop"
 
 
 async def home(request: Request):
@@ -163,7 +209,7 @@ async def setup(request: Request):
     f = await request.form()
     pw, wraps = await anyio.to_thread.run_sync(keys.create, f.get("new_passphrase", ""))
     try:
-        r = await vault_cmd("init", pw)
+        r = await vault_cmd("init", pw, "setup")
         if r == "exists":
             return page("<p>The data dir holds a vault but no keys.json: restore keys.json from a backup "
                         "(or delete the vault's cipher dir to start empty).</p>", 409)
@@ -174,7 +220,7 @@ async def setup(request: Request):
         await anyio.to_thread.run_sync(keys.save, wraps)
     except Exception as e:
         print(f"setup failed: {type(e).__name__}: {e}", flush=True)
-        await vault_cmd("wipe")
+        await vault_cmd("wipe", cause="setup")
         return page("<p>Setup failed; nothing was kept. Try again.</p>", 500)
     return with_session(unlocked_page())
 
@@ -183,8 +229,9 @@ async def unlock(request: Request):
     phrase = (await request.form()).get("passphrase", "")
     pw = await anyio.to_thread.run_sync(keys.unwrap, phrase) if KEYS.exists() else None
     if pw is None:
+        log_vault("unlock-failed", "passphrase")
         return page("<p>Wrong passphrase.</p>" + form("/unlock", "passphrase", "Unlock"), 403)
-    if not vault_unlocked() and await vault_cmd("unlock", pw) != "unlocked":
+    if not vault_unlocked() and await vault_cmd("unlock", pw, "passphrase") != "unlocked":
         return page("<p>Unlock failed.</p>", 500)
     return with_session(unlocked_page())
 
@@ -207,8 +254,9 @@ async def passkey_unlock(request: Request):
     b = await request.json()
     pw = await anyio.to_thread.run_sync(keys.unwrap_passkey, b.get("cred", ""), base64.b64decode(b.get("prf", "")))
     if pw is None:
+        log_vault("unlock-failed", "passkey")
         return JSONResponse({"error": "passkey not accepted"}, 403)
-    if not vault_unlocked() and await vault_cmd("unlock", pw) != "unlocked":
+    if not vault_unlocked() and await vault_cmd("unlock", pw, "passkey") != "unlocked":
         return JSONResponse({"error": "unlock failed"}, 500)
     return with_session(JSONResponse({"ok": True}))
 
@@ -216,7 +264,7 @@ async def passkey_unlock(request: Request):
 async def lock(request: Request):
     if r := refuse(request):
         return r
-    await vault_cmd("lock")
+    await vault_cmd("lock", cause="manual")
     return page("<p>Locked.</p>")
 
 
@@ -417,10 +465,23 @@ async def idle_lock():
     while True:
         await asyncio.sleep(10)
         if vault_unlocked() and (m := idle_minutes()) and time.time() - LAST_ACTIVITY[0] > m * 60:
-            await vault_cmd("lock")
+            await vault_cmd("lock", cause="idle")
+        elif cause := await external_change():
+            log_vault("locked", cause)
+            SESSIONS.clear()
+
+
+def on_stop(sig, frame):
+    """SIGTERM/SIGINT (uvicorn re-raises it after its shutdown): log the vault state mcp leaves, then stop as before."""
+    log_vault("unlocked" if vault_unlocked() else "locked", "mcp-stop")
+    signal.signal(sig, signal.SIG_DFL)
+    signal.raise_signal(sig)
 
 
 async def serve():
+    SEEN.update(state="unlocked" if vault_unlocked() else "locked", fifo=fifo_inode())  # start: no line
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, on_stop)
     if vault_unlocked():
         await anyio.to_thread.run_sync(ensure_layout)
     servers = [uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=port, log_level="warning", access_log=False,

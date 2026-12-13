@@ -75,8 +75,14 @@ Unknown scopes are refused. There is no list or revoke command: tokens are store
 one, see `docs/host-steps.md` step 5) with `Authorization: Bearer <token>`,
 `Accept: application/json, text/event-stream`, JSON-RPC; stateless (no session id). Agents normally use `node bridge/memo0-bridge.mjs <mcp url>` as a stdio MCP
 server; the token is injected by the HTTP proxy (OneCLI), so the agent never sees it.
-Locked: every request gets HTTP 503 `{"error": "locked", "unlock_url": "<public_url>"}` (also before auth). Through
-the bridge the call fails with `memo0: HTTP 503: locked, unlock at <public_url>`.
+Locked (v1.5): every JSON-RPC POST gets HTTP 200 before auth (the Claude connector drops the body of a non-2xx
+reply): `initialize` with instructions `memo0 is locked - unlock here: <public_url>`, `tools/list` the real list,
+`tools/call` `isError` with that text and `structuredContent` `{"error": "locked", "unlock_url": "<public_url>"}`,
+other requests JSON-RPC error -32000 (invalid JSON -32700), notifications 202. Other HTTP methods keep the v1.4
+HTTP 503 `{"error": "locked", ...}`. Through the bridge the agent gets the isError text.
+Lock log: the `mcp` service prints one line per event, `memo0 vault <unlocked|locked|unlock-failed>
+cause=<setup|passphrase|passkey|manual|idle|vault-stop|dead-mount|mcp-stop> at=<UTC time>` (no content or secrets;
+`docker compose ... logs mcp`); `mcp-stop` gives the state mcp leaves (a restart does not lock).
 
 ## Teardown
 
