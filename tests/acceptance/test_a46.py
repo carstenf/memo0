@@ -23,7 +23,7 @@ def test_a46_consolidation_run(fresh):
     keep, dup = duplicates(inst, code)
     s = f"a46/{code}"
     inst.call("fact_retain", text=f"The A46 test boiler {code} was serviced in May.", subject=s)
-    old = next(h["id"] for h in inst.call("fact_recall", query=mark(f"A46 boiler {code} serviced"))["results"] if code in h["text"])
+    old = next(h["id"] for h in inst.call("fact_recall", query=mark(f"A46 boiler {code} serviced"))["results"] if h.get("subject") == s)
     inst.call("fact_retain", text=f"The A46 test boiler {code} was serviced in November.", subject=s)
     mem = lambda i: inst.hs("GET", f"/memories/{i}")  # noqa: E731
     sup = lambda: (mem(old)["state"], mem(old).get("invalidation_reason"))  # noqa: E731
