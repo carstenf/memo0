@@ -3,6 +3,9 @@
 Contract the implementation must meet (all tests rely on it):
 - Stack: `docker compose -p memo0-<name> up -d --build` in the repo, config from $MEMO0_CONFIG
   (default ./memo0.toml). Services `vault`, `pg`, `hindsight`, `mcp` (MCP + web), `otter`, each `init: true`.
+  The tests reach docker only through the root wrapper (v1.5 r0d): `sudo -n /usr/local/sbin/memo0-test-docker
+  <verb> <stack> [args]` (Stack.w); stacks test/test2/test3 on 13110/13120/13112, data under /srv/memo0-v15-test/<stack>/
+  (root 0700, read only via the verbs data-sh, inbox-ls, vault-tmp-grep).
 - Web (port web_port): GET / shows a form field `new_passphrase` (first run) or `passphrase`;
   POST /setup (new_passphrase), POST /unlock (passphrase) -> 200 unlocked / 403 locked;
   POST /lock; GET /status -> {"state": "locked|unlocked", "hindsight": "ready|..."}.
@@ -18,14 +21,14 @@ Contract the implementation must meet (all tests rely on it):
   (idle_minutes, 0 or empty = never) needs the session; stored in the vault; memo0.toml idle_minutes (0 = never) is the default.
 - MCP (port mcp_port, path /mcp and /<name>/mcp): stateless JSON-RPC, bearer token. Locked: HTTP 503
   {"error": "locked", "unlock_url": public_url}.
-- Tokens: `docker compose exec -T mcp memo0-admin token-add <client> <scope>...` prints the token.
+- Tokens: `docker compose exec -T mcp memo0-admin token-add <client> <scope>...` prints the token (wrapper: exec).
 - Inside `mcp`, $MEMO0_VAULT is the plaintext vault root and $MEMO0_VAULT/wiki the wiki git repo.
 - Link scheme for documents: memo0://doc/<doc_id>.
 - keys.json in data_dir: {"wraps": [{"kind": "passphrase", "salt", "n", "r", "p", "nonce", "ct"}, ...]}
   (base64 fields), ct = AES-GCM(scrypt(passphrase), vault password).
 - Migration: `docker compose run --rm -v <src>:/src:ro mcp memo0-migrate /src [--dry-run]`
-  prints {"pages": n, "docs": n, "facts": n}.
-Environment: MEMO0_TESTDATA (test vault root), optional MEMO0_TEST_LLM_KEY_FILE (Hindsight LLM key,
+  prints {"pages": n, "docs": n, "facts": n} (wrapper: migrate).
+Environment: MEMO0_TESTDATA (builder-side test root: toml files, A16 sources, A18 clone at a18/memo0), optional MEMO0_TEST_LLM_KEY_FILE (Hindsight LLM key,
 posted to /setup as llm_key; the key is stored only inside the vault).
 """
 import base64
@@ -43,6 +46,8 @@ import pytest
 REPO = Path(__file__).resolve().parent.parent
 START = time.strftime("%Y-%m-%d %H:%M:%S")
 SCOPES = ["facts:r", "facts:w", "wiki:r", "wiki:w", "docs:r", "docs:w"]
+WRAPPER = ["sudo", "-n", "/usr/local/sbin/memo0-test-docker"]
+STACKS_ROOT = Path("/srv/memo0-v15-test")  # root 0700, owned by the wrapper
 
 
 def vault_root() -> Path:
@@ -50,11 +55,6 @@ def vault_root() -> Path:
     if not root:
         pytest.exit("set MEMO0_TESTDATA to the test vault root", returncode=2)
     return Path(root)
-
-
-def austausch() -> Path:
-    return Path(subprocess.run(["serverconf", "get", "austausch"], capture_output=True,
-                               text=True, check=True).stdout.strip())
 
 
 def toml_line(k, v) -> str:
@@ -67,9 +67,9 @@ def toml_line(k, v) -> str:
     return f"{k} = {json.dumps(str(v))}"
 
 
-def instance_config(name: str, base_port: int, root: Path) -> dict:
+def instance_config(name: str, base_port: int) -> dict:
     cfg = {
-        "name": name, "data_dir": root / name / "vault", "inbox_dir": austausch() / f"memo0-{name}",
+        "name": name, "data_dir": STACKS_ROOT / name / "vault", "inbox_dir": STACKS_ROOT / name / "inbox",
         "bind": "127.0.0.1", "web_port": base_port, "mcp_port": base_port + 1,
         "llm_provider": "openai", "llm_model": "gpt-4o-mini", "idle_minutes": 2, "public_url": f"http://127.0.0.1:{base_port}",
         "doc_types": ["policy", "contract", "notice", "other"],
@@ -103,28 +103,37 @@ class SessionAuth(httpx.Auth):
 
 
 class Stack:
-    def __init__(self, name: str, cfg: dict, cfg_path: Path, workdir: Path = REPO):
-        self.name, self.cfg, self.cfg_path, self.workdir = name, cfg, cfg_path, workdir
+    def __init__(self, name: str, cfg: dict, cfg_path: Path):
+        self.name, self.cfg, self.cfg_path = name, cfg, cfg_path
         self.project = f"memo0-{name}"
+        self.dir = STACKS_ROOT / name  # wrapper's copy: src/ (staged sources), memo0.toml, vault/, inbox/
         self.passphrase = secrets.token_urlsafe(24)
         self.web = httpx.Client(base_url=cfg["public_url"], timeout=120)
         self.mcp_url = f"http://127.0.0.1:{cfg['mcp_port']}/mcp"
         self.token = None
         self.session = None
 
-    def compose(self, *args, input=None, check=True) -> subprocess.CompletedProcess:
-        env = dict(os.environ)
-        if self.cfg_path != self.workdir / "memo0.toml":
-            env["MEMO0_CONFIG"] = str(self.cfg_path)
-        return subprocess.run(["docker", "compose", "-p", self.project, *args], cwd=self.workdir, env=env,
-                              input=input, capture_output=True, text=True, check=check, timeout=1800)
+    def w(self, verb: str, *args, input=None, check=True) -> subprocess.CompletedProcess:
+        """One wrapper verb on this stack (bytes input -> bytes output)."""
+        return subprocess.run([*WRAPPER, verb, self.name, *args], input=input, capture_output=True,
+                              text=not isinstance(input, bytes), check=check, timeout=1800)
+
+    def set_config(self):
+        """Write cfg to cfg_path and hand it to the wrapper (the stack reads the wrapper's root-owned copy)."""
+        write_toml(self.cfg_path, {k: v for k, v in self.cfg.items() if v is not None})
+        self.w("config-set", input=self.cfg_path.read_text())
 
     def up(self):
-        self.compose("up", "-d", "--build")
+        self.set_config()
+        self.w("up")
         self.wait(lambda: self.web.get("/status").status_code == 200, 120)
 
     def down(self):
-        self.compose("down", "-v", check=False)
+        self.w("down", check=False)
+
+    def wipe(self):
+        """down + remove the stack's images and test data (fresh vault; builder cannot delete root-owned data)."""
+        self.w("wipe")
 
     def wait(self, cond, timeout: float, step: float = 1.0) -> float:
         t0 = time.time()
@@ -170,7 +179,7 @@ class Stack:
         return SessionAuth(self.session)
 
     def new_token(self, client: str, scopes=SCOPES) -> str:
-        return self.compose("exec", "-T", "mcp", "memo0-admin", "token-add", client, *scopes).stdout.strip()
+        return self.w("exec", "mcp", "memo0-admin", "token-add", client, *scopes).stdout.strip()
 
     def rpc(self, tool: str, token=None, **args) -> httpx.Response:
         body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args}}
@@ -193,27 +202,23 @@ class Stack:
                              files={"file": ("test.pdf", pdf, "application/pdf")})
 
     def logs(self) -> str:
-        return self.compose("logs", "--no-color", check=False).stdout
+        return self.w("logs", check=False).stdout
 
     def sh(self, service: str, script: str, input=None) -> str:
-        return self.compose("exec", "-T", service, "sh", "-c", script, input=input, check=False).stdout
+        return self.w("exec", service, "sh", "-c", script, input=input, check=False).stdout
 
     def wiki_commits(self) -> int:
         return int(self.sh("mcp", 'git -C "$MEMO0_VAULT/wiki" rev-list --count HEAD'))
 
     def kill_main(self, service: str):
         """Crash a service: kill every process but init inside it (docker kill counts as a manual stop)."""
-        self.compose("exec", "-T", service, "sh", "-c", "kill -9 -1", check=False)
+        self.w("exec", service, "sh", "-c", "kill -9 -1", check=False)
 
 
 def start_instance(name: str, base_port: int) -> Stack:
-    root = vault_root()
-    cfg = instance_config(name, base_port, root)
-    cfg["inbox_dir"].mkdir(parents=True, exist_ok=True)
-    cfg_path = root / name / "memo0.toml"
-    write_toml(cfg_path, cfg)
-    st = Stack(name, cfg, cfg_path)
-    st.down()
+    cfg = instance_config(name, base_port)
+    st = Stack(name, cfg, vault_root() / name / "memo0.toml")
+    st.wipe()
     st.up()
     st.setup()
     st.token = st.new_token("pytest")
