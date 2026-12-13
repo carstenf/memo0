@@ -27,7 +27,7 @@ from starlette.background import BackgroundTask
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from starlette.routing import Route
 
-from . import docs, keys, todos  # noqa: F401 (todos registers the todo tools)
+from . import docs, keys, report, todos  # noqa: F401 (todos, report register their tools)
 from .config import CFG, HINDSIGHT_URL, KEYS, LLM_KEY, PLAIN, SETTINGS, TOKENS, WIKI
 from .mcp import LAST_ACTIVITY, auth_wrapper, ensure_sample, index_all, lock_file, mcp, vault_unlocked, write_file
 
@@ -141,6 +141,7 @@ async def vault_cmd(cmd: str, pw: str = "", cause: str = "") -> str:
         if r == "unlocked":
             await anyio.to_thread.run_sync(ensure_layout)
             LAST_ACTIVITY[0] = time.time()
+            report.kick()  # catch-up at unlock when the last report is a week old
         if r == "locked":
             SESSIONS.clear()
         if cmd in ("init", "unlock"):
@@ -462,8 +463,12 @@ web = Starlette(routes=[
 
 
 async def idle_lock():
+    checked = 0.0
     while True:
         await asyncio.sleep(10)
+        if vault_unlocked() and time.time() - checked > 3600:  # weekly report: due check once an hour
+            checked = time.time()
+            report.kick()
         if vault_unlocked() and (m := idle_minutes()) and time.time() - LAST_ACTIVITY[0] > m * 60:
             await vault_cmd("lock", cause="idle")
         elif cause := await external_change():
