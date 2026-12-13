@@ -19,7 +19,8 @@ Contract the implementation must meet (all tests rely on it):
   $MEMO0_VAULT/otter/locks/, age by mtime.
 - Idle lock (v1.1): GET /settings shows an input idle_minutes with value="<current>"; POST /settings/idle
   (idle_minutes, 0 or empty = never) needs the session; stored in the vault; memo0.toml idle_minutes (0 = never) is the default.
-- MCP (port mcp_port, path /mcp and /<name>/mcp): stateless JSON-RPC, bearer token. Locked: HTTP 503
+- MCP (port mcp_port, path /mcp and /<name>/mcp): stateless JSON-RPC, bearer token. Locked (v1.5, PRD 3.5): HTTP 200
+  JSON-RPC before auth; tools/call -> isError, text "memo0 is locked - unlock here: <public_url>", structuredContent
   {"error": "locked", "unlock_url": public_url}.
 - Tokens: `docker compose exec -T mcp memo0-admin token-add <client> <scope>...` prints the token (wrapper: exec).
 - Inside `mcp`, $MEMO0_VAULT is the plaintext vault root and $MEMO0_VAULT/wiki the wiki git repo.
@@ -214,6 +215,17 @@ class Stack:
         """Crash a service: kill every process but init inside it (docker kill counts as a manual stop)."""
         self.w("exec", service, "sh", "-c", "kill -9 -1", check=False)
 
+    def hs(self, method: str, path: str, body=None):
+        """Hindsight's own answer (this stack's bank; a failed call raises ValueError, which wait() retries);
+        request on stdin: sudo logs the wrapper's argv to the journal (A10)."""
+        code = ("import httpx,json,sys;from memo0.config import FACT_BANK as B;m,p,b=json.load(sys.stdin);"
+                "print(json.dumps(httpx.request(m,B+p,json=b,timeout=120).json()))")
+        return json.loads(self.w("exec", "mcp", "python", "-c", code, input=json.dumps([method, path, body]), check=False).stdout)
+
+    def date(self, fmt: str = "+%F", ago: int = 0) -> str:
+        """Date in the stack (UTC), ago days back."""
+        return self.sh("mcp", f"date -u -d '-{ago} days' '{fmt}'").strip()
+
 
 def start_instance(name: str, base_port: int) -> Stack:
     cfg = instance_config(name, base_port)
@@ -234,6 +246,14 @@ def inst():
 
 @pytest.fixture(scope="session")
 def inst2():
+    st = start_instance("test2", 13120)
+    yield st
+    st.down()
+
+
+@pytest.fixture
+def fresh():
+    """Stack test2 set up anew for one v1.5 test (empty vault, counters from zero); tests/acceptance/ runs before inst2."""
     st = start_instance("test2", 13120)
     yield st
     st.down()

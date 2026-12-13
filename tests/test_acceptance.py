@@ -86,6 +86,15 @@ def in_data_dir(inst, script: str, input=None) -> str:
     return inst.w("data-sh", script, input=input, check=False).stdout
 
 
+def assert_locked(inst, r: httpx.Response):
+    """Locked tools/call reply (PRD v1.5 3.5): HTTP 200 JSON-RPC, isError, locked text and structuredContent with the URL."""
+    url = inst.cfg["public_url"]
+    assert r.status_code == 200 and r.headers["content-type"].startswith("application/json"), (r.status_code, r.text)
+    res = r.json()["result"]
+    assert res["isError"] is True and res["content"][0]["text"] == f"memo0 is locked - unlock here: {url}", res
+    assert res["structuredContent"] == {"error": "locked", "unlock_url": url}, res
+
+
 def vault_password(inst) -> bytes:
     keys = json.loads(in_data_dir(inst, "cat /d/keys.json"))
     w = next(w for w in keys["wraps"] if w["kind"] == "passphrase")
@@ -340,7 +349,7 @@ def test_a11_unlock_passphrase(inst):
     wrong = mark(uid("wrong-passphrase-"))
     r = inst.unlock(wrong)
     assert r.status_code == 403 and inst.status()["state"] == "locked"
-    assert inst.rpc("wiki_list").status_code == 503
+    assert_locked(inst, inst.rpc("wiki_list"))
     assert inst.unlock().status_code == 200
     inst.wait_ready()
     assert "results" in inst.call("fact_recall", query=mark(uid("ready check ")))
@@ -357,9 +366,7 @@ def test_a12_passkey_prf_unlock():
 def test_a13_idle_lock(unlocked):
     inst = unlocked
     time.sleep(inst.cfg["idle_minutes"] * 60 + 60)  # no request of any kind in between
-    r = inst.rpc("wiki_list")
-    assert r.status_code == 503
-    assert r.json() == {"error": "locked", "unlock_url": inst.cfg["public_url"]}
+    assert_locked(inst, inst.rpc("wiki_list"))
     assert inst.status()["state"] == "locked"
     assert inst.unlock().status_code == 200
     inst.wait_ready()
@@ -417,7 +424,7 @@ def test_a15_two_instances(unlocked, inst2):
     assert inst2.call("wiki_read", path=path)["exists"] is False
     assert inst2.rpc("wiki_list", token=inst.token).status_code == 401
     inst2.lock()
-    assert inst2.rpc("wiki_list").status_code == 503
+    assert_locked(inst2, inst2.rpc("wiki_list"))
     assert path in inst.call("wiki_list", prefix="tests/")
     assert inst2.unlock().status_code == 200
 
@@ -594,7 +601,7 @@ def test_a22_idle_lock_settings_page(unlocked):
             req()
             time.sleep(20)
         assert inst.status()["state"] == state
-    assert inst.rpc("wiki_list").status_code == 503
+    assert_locked(inst, inst.rpc("wiki_list"))
     assert inst.unlock().status_code == 200
     assert set_idle(inst, "").status_code == 200  # never again: wait_ready polls only /status (review A 2026-11-30)
     inst.wait_ready()
