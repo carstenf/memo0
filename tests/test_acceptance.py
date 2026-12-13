@@ -67,7 +67,8 @@ def find_leaks(stacks, needles: list[str]) -> list[str]:
                                       capture_output=True, text=True).stdout
     for where, text in texts.items():
         found += [f"{n[:4]}.. in {where}" for n in needles if n in text]
-    tmp = subprocess.run(["grep", "-rlFs", "-f", "/dev/stdin", "/tmp"], input=pattern,
+    # skip the test runner's own Claude Code dir: its scratchpads hold copies of this file (fixed words like Zaunkönig)
+    tmp = subprocess.run(["grep", "-rlFs", f"--exclude-dir=claude-{os.getuid()}", "-f", "/dev/stdin", "/tmp"], input=pattern,
                          capture_output=True, text=True).stdout.split()
     found += [f"host {f}" for f in tmp]
     for s in stacks:
@@ -116,8 +117,9 @@ def test_observations_follow_their_facts(unlocked):
     inst = unlocked
     hits = lambda x, **kw: inst.call("fact_recall", query=mark(f"{x} runbook"), **kw)["results"]  # noqa: E731
     code = "import httpx,json,sys;from memo0.config import FACT_BANK as B;print(json.dumps(httpx.post(B+'/memories/recall'," \
-           "json={'query':sys.argv[1]},timeout=120).json()['results']))"  # Hindsight's own view of the observations
-    obs = lambda x: [h for h in json.loads(inst.w("exec", "mcp", "python", "-c", code, f"{x} runbook").stdout)  # noqa: E731
+           "json={'query':sys.stdin.read()},timeout=120).json()['results']))"  # Hindsight's own view of the observations
+    # query on stdin, not argv: sudo logs the wrapper's argv to the journal, which A10 checks for markers
+    obs = lambda x: [h for h in json.loads(inst.w("exec", "mcp", "python", "-c", code, input=f"{x} runbook").stdout)  # noqa: E731
                      if h["type"] == "observation" and x in h["text"]]
     shown = lambda x, link: any(f"{x}/{link}" in h["text"] for h in obs(x))  # noqa: E731
 

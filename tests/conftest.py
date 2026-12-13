@@ -28,7 +28,7 @@ Contract the implementation must meet (all tests rely on it):
   (base64 fields), ct = AES-GCM(scrypt(passphrase), vault password).
 - Migration: `docker compose run --rm -v <src>:/src:ro mcp memo0-migrate /src [--dry-run]`
   prints {"pages": n, "docs": n, "facts": n} (wrapper: migrate).
-Environment: MEMO0_TESTDATA (builder-side test root: toml files, A16 sources, A18 clone at a18/memo0), optional MEMO0_TEST_LLM_KEY_FILE (Hindsight LLM key,
+Environment: MEMO0_TESTDATA (builder-side test root: toml files, A16 sources, A18 clone at a18/memo0), optional MEMO0_TEST_LLM_KEY_FILE (Hindsight LLM credential: the claude-code token,
 posted to /setup as llm_key; the key is stored only inside the vault).
 """
 import base64
@@ -71,7 +71,7 @@ def instance_config(name: str, base_port: int) -> dict:
     cfg = {
         "name": name, "data_dir": STACKS_ROOT / name / "vault", "inbox_dir": STACKS_ROOT / name / "inbox",
         "bind": "127.0.0.1", "web_port": base_port, "mcp_port": base_port + 1,
-        "llm_provider": "openai", "llm_model": "gpt-4o-mini", "idle_minutes": 2, "public_url": f"http://127.0.0.1:{base_port}",
+        "llm_provider": "claude-code", "llm_model": "claude-sonnet-5-5", "idle_minutes": 2, "public_url": f"http://127.0.0.1:{base_port}",
         "doc_types": ["policy", "contract", "notice", "other"],
     }
     return cfg
