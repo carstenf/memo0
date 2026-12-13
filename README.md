@@ -75,6 +75,17 @@ Unknown scopes are refused. There is no list or revoke command: tokens are store
 one, see `docs/host-steps.md` step 5) with `Authorization: Bearer <token>`,
 `Accept: application/json, text/event-stream`, JSON-RPC; stateless (no session id). Agents normally use `node bridge/memo0-bridge.mjs <mcp url>` as a stdio MCP
 server; the token is injected by the HTTP proxy (OneCLI), so the agent never sees it.
+26 tools: wiki `wiki_list wiki_read wiki_search wiki_write wiki_delete wiki_confirm`; todos `todo_list todo_add
+todo_done`; facts `fact_retain fact_recall fact_edit fact_forget fact_history fact_confirm`; documents `docs_list
+docs_search docs_read docs_page_image docs_set_meta docs_ingest_inbox docs_remove`; maintenance (v1.5) `memo0_report
+contradiction_judged consolidation_answer consolidation_undo`.
+Maintenance (v1.5): weekly report on `todos/memo0-pflege.md` (also `memo0_report`). After `consolidate_after`
+changes (memo0.toml, default 50: fact changes through the tools + wiki commits not made by memo0) every `tools/call`
+reply starts with the text `memo0: consolidation due (...)` until the owner answers via `consolidation_answer`
+(`later`/`no`: again after 10 more changes or the next day). `yes` (or the time set as "Consolidate at" on the
+settings page, then without asking) runs in the background: facts with equal text apart from spacing/case are
+reduced to the oldest id (reason `consolidation <run id>`, undo `consolidation_undo`), wiki pages are only proposed;
+the run log is a section of `todos/memo0-pflege.md`. State in the vault: `config/consolidation.json`.
 Locked (v1.5): every JSON-RPC POST gets HTTP 200 before auth (the Claude connector drops the body of a non-2xx
 reply): `initialize` with instructions `memo0 is locked - unlock here: <public_url>`, `tools/list` the real list,
 `tools/call` `isError` with that text and `structuredContent` `{"error": "locked", "unlock_url": "<public_url>"}`,

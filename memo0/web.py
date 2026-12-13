@@ -115,6 +115,7 @@ def ensure_layout():
     try:  # best effort: e.g. a stale .git/index.lock must not block start or unlock; the next wiki_write regenerates it
         ensure_sample()
         index_all()
+        report.init_counter()
     except Exception as e:
         print(f"index regeneration skipped: {type(e).__name__}", flush=True)
 
@@ -200,6 +201,9 @@ async def settings(request: Request):
                     + "<p><input type=password id=pkpass placeholder=Passphrase><button id=pkreg>Register passkey"
                     f"</button></p><form method=post action={P}/settings/idle><input name=idle_minutes inputmode=numeric "
                     f'value="{idle_minutes()}"><button>Lock after N minutes (0 = never)</button></form>'
+                    f"<form method=post action={P}/settings/consolidate><input name=consolidate_at placeholder=HH:MM "
+                    f'value="{html.escape(report.load(SETTINGS, {}).get("consolidate_at", ""))}"><button>Consolidate at '
+                    "(empty = ask when due)</button></form>"
                     f"<form method=post action={P}/lock><button>Lock</button></form>" + PASSKEY_MSG)
 
 
@@ -275,8 +279,19 @@ async def set_idle(request: Request):
     v = str((await request.form()).get("idle_minutes", "")).strip() or "0"
     if not v.isdecimal():
         return page(f"<p>Whole minutes, 0 = never.</p><p><a href={P}/settings>Back</a></p>", 400)
-    write_file(SETTINGS, json.dumps({"idle_minutes": (n := int(v))}).encode())
+    report.save(SETTINGS, report.load(SETTINGS, {}) | {"idle_minutes": (n := int(v))})
     return page(f"<p>Saved: {f'lock after {n} min' if n else 'never'}.</p><p><a href={P}/settings>Continue</a></p>")
+
+
+async def set_consolidate(request: Request):
+    """N25: fixed time for the consolidation run instead of asking (empty = ask)."""
+    if r := refuse(request):
+        return r
+    v = str((await request.form()).get("consolidate_at", "")).strip()
+    if v and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", v):
+        return page(f"<p>HH:MM (24 h), empty = ask.</p><p><a href={P}/settings>Back</a></p>", 400)
+    report.save(SETTINGS, report.load(SETTINGS, {}) | {"consolidate_at": v})
+    return page(f"<p>Saved: {f'consolidation at {v}' if v else 'ask when due'}.</p><p><a href={P}/settings>Continue</a></p>")
 
 
 async def llm_key(request: Request):
@@ -451,6 +466,7 @@ def track(app):
 
 web = Starlette(routes=[
     Route("/", home), Route("/settings", settings), Route("/settings/idle", set_idle, methods=["POST"]),
+    Route("/settings/consolidate", set_consolidate, methods=["POST"]),
     Route("/setup", setup, methods=["POST"]), Route("/unlock", unlock, methods=["POST"]),
     Route("/lock", lock, methods=["POST"]), Route("/status", status),
     Route("/wiki/{path:path}", wiki, methods=["GET", "POST"]), Route("/docs", documents),
@@ -469,6 +485,8 @@ async def idle_lock():
         if vault_unlocked() and time.time() - checked > 3600:  # weekly report: due check once an hour
             checked = time.time()
             report.kick()
+        if vault_unlocked():
+            report.scheduled()
         if vault_unlocked() and (m := idle_minutes()) and time.time() - LAST_ACTIVITY[0] > m * 60:
             await vault_cmd("lock", cause="idle")
         elif cause := await external_change():

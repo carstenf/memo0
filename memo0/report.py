@@ -7,23 +7,21 @@ todos/offen.md; its state files live in <vault>/config. Weekly while unlocked, a
 import asyncio
 import contextlib
 import io
-import json
 import posixpath
 import re
 import time
 from collections import defaultdict
 from itertools import combinations
-from pathlib import Path
 from typing import Any
 
 import anyio
 import numpy as np
 
 from . import docs, todos
-from .config import PLAIN, WIKI
+from .config import CFG, PLAIN, SETTINGS, WIKI
 from .keys import write_file
-from .mcp import (EDITING, INDEX, _client, _hs_req, blob_version, commit, editing, git, heading, mcp, pages, require,
-                  safe_path, same_topic, words)
+from .mcp import (CONSOL, EDITING, HINT, INDEX, _client, _hs_req, _norm_fact, blob_version, commit, editing, git, heading,
+                  load, mcp, pages, require, safe_path, same_topic, save, words)
 
 CHECKED, MAINT, JUDGED, VECS = (PLAIN / "config" / f for f in ("checked.json", "maintenance.json", "judged.json",
                                                                "page-vectors.npz"))
@@ -38,17 +36,7 @@ LINK = re.compile(r"memo0://(wiki|doc)/([^\s)\]>\"'`,;#]+)")
 MARKER = re.compile(r"^> Widerspruch zu memo0://wiki/([^\s:]+)", re.M)
 RUN = asyncio.Lock()  # one run at a time
 TASKS: set = set()
-
-
-def load(f: Path, default):
-    try:
-        return json.loads(f.read_text())
-    except (OSError, ValueError):
-        return default
-
-
-def save(f: Path, data):
-    write_file(f, json.dumps(data).encode())
+RUNNING = [False]  # N25: a consolidation run is under way (set before its task starts)
 
 
 def day(t: float) -> str:
@@ -108,7 +96,7 @@ async def valid_facts() -> list[dict]:
     out: list[dict] = []
     while True:
         try:
-            got = (await _hs_req("GET", f"/memories/list?state=valid&limit=1000&offset={len(out)}"))["items"]
+            got = (await _hs_req("GET", f"/memories/list?state=valid&time_field=created_at&limit=1000&offset={len(out)}"))["items"]
         except ValueError:  # 404: no bank before the first retain
             return out
         out += got
@@ -207,10 +195,10 @@ def vectors(parts: dict[str, str]) -> dict[str, np.ndarray]:
 def publish(items: list[str]) -> bool:
     """Replace the report page as a whole (deleted when empty) and its todos/offen.md line; one commit as memo0."""
     items = list(dict.fromkeys(" ".join(i.split()) for i in items))
-    full, body = WIKI / REPORT, HEAD + "".join(f"- [ ] {i}\n" for i in items)
-    if items and not (full.is_file() and full.read_text() == body):
+    full, body = WIKI / REPORT, HEAD + "".join(f"- [ ] {i}\n" for i in items) + runlog()
+    if body != HEAD and not (full.is_file() and full.read_text() == body):
         write_file(full, body.encode())
-    elif not items and full.is_file():
+    elif body == HEAD and full.is_file():
         full.unlink()
     else:
         return False
@@ -241,3 +229,108 @@ async def background():
         await run()
     except Exception as e:  # e.g. locked during the run; the next check retries (no content in the log)
         print(f"memo0 report skipped: {type(e).__name__}", flush=True)
+
+
+# --- N25: consolidation by amount of change (state in CONSOL: base commit, facts counter, 'later', runs) ---
+
+
+def init_counter():
+    """A vault without counter state starts counting now (fresh setup, first start of v1.5); after start/unlock."""
+    if not (d := load(CONSOL, {})).get("base"):
+        save(CONSOL, d | {"base": git("rev-parse", "HEAD").strip(), "since": time.time()})
+
+
+def changes(d: dict) -> int:
+    """Fact changes through tools + wiki commits since the last run not made by memo0 itself (index, sample, report)."""
+    authors = git("log", "--format=%an", f"{d['base']}..HEAD").splitlines() if d.get("base") else []
+    return d.get("facts", 0) + sum(a != "memo0" for a in authors)
+
+
+def hint() -> str | None:
+    d = load(CONSOL, {})
+    if RUNNING[0] or load(SETTINGS, {}).get("consolidate_at") or (n := changes(d)) < CFG.get("consolidate_after", 50):
+        return None
+    if d.get("later_day") == day(time.time()) and n < d.get("later", 0) + 10:  # 'later'/'no': 10 more or tomorrow
+        return None
+    return (f"memo0: consolidation due ({n} changes since {day(d.get('since', 0))}) \u2013 ask the owner once: "
+            "consolidate now? Answer with consolidation_answer.")
+
+
+HINT[0] = hint
+
+
+@mcp.tool()
+async def consolidation_answer(answer: str) -> dict[str, Any]:
+    """The owner's answer to "memo0: consolidation due": "yes" starts the run in the background (merges only facts
+    with the same text apart from spacing/case, keeps the oldest id; wiki pages are only proposed; log and proposals
+    on todos/memo0-pflege.md; undo: consolidation_undo); "later"/"no": asked again after 10 more changes or tomorrow."""
+    require("facts:w")
+    require("wiki:w")
+    if answer not in ("yes", "later", "no"):
+        raise ValueError('answer: "yes", "later" or "no"')
+    if answer == "yes":
+        return {"ok": True, "run_id": start(), "log": REPORT}
+    save(CONSOL, (d := load(CONSOL, {})) | {"later": changes(d), "later_day": day(time.time())})
+    return {"ok": True, "asked_again": "after 10 more changes or tomorrow"}
+
+
+@mcp.tool()
+async def consolidation_undo(run_id: str) -> dict[str, Any]:
+    """Undo a consolidation run (run_id from its log on todos/memo0-pflege.md): the facts it retired are valid again."""
+    require("facts:w")
+    if not (r := load(CONSOL, {}).get("runs", {}).get(run_id)):
+        raise ValueError("unknown run_id - see the run log on todos/memo0-pflege.md")
+    for dup, _ in r["merged"]:
+        await _hs_req("PATCH", f"/memories/{dup}", {"state": "valid"})
+    save(CONSOL, (d := load(CONSOL, {})) | {"runs": d["runs"] | {run_id: r | {"undone": day(time.time())}}})
+    return {"ok": True, "run_id": run_id, "valid_again": [dup for dup, _ in r["merged"]]}
+
+
+def start() -> str:
+    if RUNNING[0]:
+        raise ValueError("a consolidation run is already running")
+    RUNNING[0], run_id = True, time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+    TASKS.add(task := asyncio.create_task(consolidate(run_id)))
+    task.add_done_callback(TASKS.discard)
+    return run_id
+
+
+def scheduled():
+    """Idle loop: consolidate_at (settings page) = run at that minute without asking, once the threshold is reached."""
+    with contextlib.suppress(OSError, RuntimeError):
+        at = load(SETTINGS, {}).get("consolidate_at")
+        if at == time.strftime("%H:%M") and not RUNNING[0] and changes(load(CONSOL, {})) >= CFG.get("consolidate_after", 50):
+            start()
+
+
+async def consolidate(run_id: str):
+    """Same _norm_fact text and tags: the oldest fact stays, the others are retired; wiki pages only as proposals."""
+    try:
+        head, n0 = git("rev-parse", "HEAD").strip(), load(CONSOL, {}).get("facts", 0)
+        groups = defaultdict(list)
+        for f in await valid_facts():
+            if key := _norm_fact(f.get("text") or "", links=True):
+                groups[key, tuple(sorted(f.get("tags") or []))].append(f)
+        merged = []
+        for g in groups.values():
+            *dups, keep = g  # valid_facts: newest first by created_at
+            for f in dups:
+                await _hs_req("PATCH", f"/memories/{f['id']}", {"state": "invalidated", "reason": f"consolidation {run_id}"})
+                merged.append([f["id"], keep["id"]])
+        d = load(CONSOL, {})
+        runs = list(d.get("runs", {}).items())[-9:] + [(run_id, {"merged": merged})]
+        save(CONSOL, d | {"base": head, "since": time.time(), "facts": d.get("facts", 0) - n0, "later_day": None,
+                          "runs": dict(runs)})
+        await run()
+    except Exception as e:  # e.g. locked during the run (no content in the log)
+        print(f"memo0 consolidation {run_id} stopped: {type(e).__name__}", flush=True)
+    finally:
+        RUNNING[0] = False
+
+
+def runlog() -> str:
+    runs = load(CONSOL, {}).get("runs", {})
+    return "".join(["\n## Konsolidierung (Log)\n\n"] + [
+        f"- {i}: {len(r['merged'])} doppelte Fakten stillgelegt ({', '.join(f'{a} -> {b}' for a, b in r['merged']) or '-'})"
+        + (f"; rueckgaengig am {r['undone']}\n" if r.get("undone") else f"; rueckgaengig: consolidation_undo({i})\n")
+        for i, r in reversed(runs.items())] if runs else [])
