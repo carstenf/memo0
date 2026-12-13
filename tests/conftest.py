@@ -74,6 +74,7 @@ def instance_config(name: str, base_port: int) -> dict:
         "bind": "127.0.0.1", "web_port": base_port, "mcp_port": base_port + 1,
         "llm_provider": "claude-code", "llm_model": "claude-sonnet-5-5", "idle_minutes": 2, "public_url": f"http://127.0.0.1:{base_port}",
         "doc_types": ["policy", "contract", "notice", "other"],
+        "consolidate_after": 10000,  # N25 hint off on the shared stacks (v1.4 tests read content[0]); A44-A47 set 3
     }
     return cfg
 
