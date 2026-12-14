@@ -26,6 +26,7 @@ def test_a44_consolidation_hint(fresh):
     change(True)
     assert all(hinted(r) for r in calls())
     hint = inst.rpc("wiki_list").json()["result"]
+    assert hint["structuredContent"].pop("notice").startswith(HINT), hint  # PRD 3.4 notice key (Carsten 21b)
     assert hint["structuredContent"] == plain["structuredContent"], hint
     inst.call("consolidation_answer", answer="later")
     assert not any(hinted(r) for r in calls())
