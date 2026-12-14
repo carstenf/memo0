@@ -294,7 +294,7 @@ async def set_consolidate(request: Request):
     report.save(SETTINGS, report.load(SETTINGS, {}) | {"consolidate_at": v})
     if v and v <= time.strftime("%H:%M", time.gmtime()):  # already passed today: the first run is tomorrow
         report.save(report.CONSOL, report.load(report.CONSOL, {}) | {"at_day": report.day(time.time())})
-    return page(f"<p>Saved: {f'consolidation at {v}' if v else 'ask when due'}.</p><p><a href={P}/settings>Continue</a></p>")
+    return page(f"<p>Saved: {f'consolidation at {v} UTC' if v else 'ask when due'}.</p><p><a href={P}/settings>Continue</a></p>")
 
 
 async def llm_key(request: Request):

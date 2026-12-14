@@ -276,7 +276,8 @@ async def consolidation_answer(answer: str) -> dict[str, Any]:
 
 @mcp.tool()
 async def consolidation_undo(run_id: str) -> dict[str, Any]:
-    """Undo a consolidation run (run_id from its log on todos/memo0-pflege.md): the facts it retired are valid again."""
+    """Undo a consolidation run (run_id from its log on todos/memo0-pflege.md): the facts it retired are valid again.
+    Refused while that run is still running."""
     require("facts:w")
     if not (r := load(CONSOL, {}).get("runs", {}).get(run_id)):
         raise ValueError("unknown run_id - see the run log on todos/memo0-pflege.md")

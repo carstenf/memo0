@@ -83,9 +83,10 @@ Maintenance (v1.5): weekly report on `todos/memo0-pflege.md` (also `memo0_report
 changes (memo0.toml, default 50: fact changes through the tools + wiki commits not made by memo0) every `tools/call`
 reply starts with the text `memo0: consolidation due (...)` until the owner answers via `consolidation_answer`
 (`later`/`no`: again after 10 more changes or the next day). `yes` (or the time set as "Consolidate at" on the
-settings page, then without asking) runs in the background: facts with equal text apart from spacing/case are
-reduced to the oldest id (reason `consolidation <run id>`, undo `consolidation_undo`), wiki pages are only proposed;
-the run log is a section of `todos/memo0-pflege.md`. State in the vault: `config/consolidation.json`.
+settings page, HH:MM UTC, then without asking, once a day; locked at that time: at the first unlock the same day)
+runs in the background: facts with equal text apart from spacing/case are reduced to the oldest id (reason
+`consolidation <run id>`, undo `consolidation_undo`, refused while that run is still running), wiki pages are only
+proposed; the run log is a section of `todos/memo0-pflege.md`. State in the vault: `config/consolidation.json`.
 Locked (v1.5): every JSON-RPC POST gets HTTP 200 before auth (the Claude connector drops the body of a non-2xx
 reply): `initialize` with instructions `memo0 is locked - unlock here: <public_url>`, `tools/list` the real list,
 `tools/call` `isError` with that text and `structuredContent` `{"error": "locked", "unlock_url": "<public_url>"}`,
