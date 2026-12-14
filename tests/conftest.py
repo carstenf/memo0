@@ -195,6 +195,7 @@ class Stack:
         res = r.json()["result"]
         assert not res.get("isError"), res
         sc = res.get("structuredContent")
+        sc = sc and {k: v for k, v in sc.items() if k != "notice"}  # N25 hint, not part of the tool's data
         if sc is None:
             return res["content"]
         return sc["result"] if set(sc) == {"result"} else sc

@@ -79,14 +79,15 @@ server; the token is injected by the HTTP proxy (OneCLI), so the agent never see
 todo_done`; facts `fact_retain fact_recall fact_edit fact_forget fact_history fact_confirm`; documents `docs_list
 docs_search docs_read docs_page_image docs_set_meta docs_ingest_inbox docs_remove`; maintenance (v1.5) `memo0_report
 contradiction_judged consolidation_answer consolidation_undo`.
-Maintenance (v1.5): weekly report on `todos/memo0-pflege.md` (also `memo0_report`). After `consolidate_after`
-changes (memo0.toml, default 50: fact changes through the tools + wiki commits not made by memo0) every `tools/call`
-reply starts with the text `memo0: consolidation due (...)` until the owner answers via `consolidation_answer`
-(`later`/`no`: again after 10 more changes or the next day). `yes` (or the time set as "Consolidate at" on the
-settings page, HH:MM UTC, then without asking, once a day; locked at that time: at the first unlock the same day)
-runs in the background: facts with equal text apart from spacing/case are reduced to the oldest id (reason
-`consolidation <run id>`, undo `consolidation_undo`, refused while that run is still running), wiki pages are only
-proposed; the run log is a section of `todos/memo0-pflege.md`. State in the vault: `config/consolidation.json`.
+Maintenance (v1.5): weekly report on `todos/memo0-pflege.md` (also `memo0_report`). After `consolidate_after` changes
+(memo0.toml, default 50: fact changes through the tools + wiki commits not made by memo0) every `tools/call` reply
+starts with the text `memo0: consolidation due (...)` (also key `notice` of its structuredContent) until the owner
+answers via `consolidation_answer` (`later`/`no`: again after 10 more changes or the next day). `yes` (or the time set
+as "Consolidate at" on the settings page, HH:MM UTC, then without asking, once a day; locked at that time: at the
+first unlock the same day) runs in the background: facts with equal text apart from spacing/case are reduced to the
+oldest id (reason `consolidation <run id>`, undo `consolidation_undo`, refused while that run is still running), wiki
+pages are only proposed; the run log is a section of `todos/memo0-pflege.md`. State in the vault:
+`config/consolidation.json`.
 Locked (v1.5): every JSON-RPC POST gets HTTP 200 before auth (the Claude connector drops the body of a non-2xx
 reply): `initialize` with instructions `memo0 is locked - unlock here: <public_url>`, `tools/list` the real list,
 `tools/call` `isError` with that text and `structuredContent` `{"error": "locked", "unlock_url": "<public_url>"}`,
