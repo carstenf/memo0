@@ -290,7 +290,7 @@ async def set_consolidate(request: Request):
         return r
     v = str((await request.form()).get("consolidate_at", "")).strip()
     if v and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", v):
-        return page(f"<p>HH:MM (24 h), empty = ask.</p><p><a href={P}/settings>Back</a></p>", 400)
+        return page(f"<p>HH:MM UTC (24 h), empty = ask.</p><p><a href={P}/settings>Back</a></p>", 400)
     report.save(SETTINGS, report.load(SETTINGS, {}) | {"consolidate_at": v})
     if v and v <= time.strftime("%H:%M", time.gmtime()):  # already passed today: the first run is tomorrow
         report.save(report.CONSOL, report.load(report.CONSOL, {}) | {"at_day": report.day(time.time())})

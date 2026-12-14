@@ -279,10 +279,10 @@ async def consolidation_undo(run_id: str) -> dict[str, Any]:
     """Undo a consolidation run (run_id from its log on todos/memo0-pflege.md): the facts it retired are valid again.
     Refused while that run is still running."""
     require("facts:w")
-    if not (r := load(CONSOL, {}).get("runs", {}).get(run_id)):
-        raise ValueError("unknown run_id - see the run log on todos/memo0-pflege.md")
     if RUNNING[0] == run_id:
         raise ValueError("this consolidation run is still running - undo it after it has finished")
+    if not (r := load(CONSOL, {}).get("runs", {}).get(run_id)):
+        raise ValueError("unknown run_id - see the run log on todos/memo0-pflege.md")
     for dup, _ in r["merged"]:
         await _hs_req("PATCH", f"/memories/{dup}", {"state": "valid"})
     save(CONSOL, (d := load(CONSOL, {})) | {"runs": d["runs"] | {run_id: r | {"undone": day(time.time())}}})
