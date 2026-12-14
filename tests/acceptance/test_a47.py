@@ -16,8 +16,8 @@ def test_a47_consolidate_at(fresh):
     at = lambda v: inst.web.post(form[1], data={"consolidate_at": v}, auth=inst.auth()).status_code  # noqa: E731
     hinted = lambda: inst.rpc("wiki_list").json()["result"]["content"][0]["text"].startswith("memo0: consolidation due")  # noqa: E731
     keep, dup = duplicates(inst, code)  # 4 changes: above consolidate_after
-    hhmm = inst.sh("mcp", 'date -d "+$(( $(date +%S) > 40 ? 2 : 1 )) min" +%H:%M').strip()  # the next minute
-    assert at(hhmm) == 200
+    hhmm = inst.sh("mcp", 'date -d "+$(( $(date +%-S) > 40 ? 2 : 1 )) min" +%H:%M').strip()  # the next minute
+    assert hhmm and at(hhmm) == 200
     mem = lambda i: inst.hs("GET", f"/memories/{i}")  # noqa: E731
     assert not hinted() and mem(dup)["state"] == "valid"
     inst.wait(lambda: mem(dup)["state"] == "invalidated", 200, 5)
