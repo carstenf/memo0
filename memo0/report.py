@@ -20,7 +20,7 @@ import numpy as np
 from . import docs, todos
 from .config import CFG, PLAIN, SETTINGS, WIKI
 from .keys import write_file
-from .mcp import (CONSOL, EDITING, HINT, INDEX, _client, _hs_req, _norm_fact, blob_version, commit, editing, git, heading,
+from .mcp import (CONSOL, EDITING, HINT, INDEX, _SUFFIX_RE, _client, _hs_req, blob_version, commit, editing, git, heading,
                   load, mcp, pages, require, safe_path, same_topic, save, words)
 
 CHECKED, MAINT, JUDGED, VECS = (PLAIN / "config" / f for f in ("checked.json", "maintenance.json", "judged.json",
@@ -36,7 +36,7 @@ LINK = re.compile(r"memo0://(wiki|doc)/([^\s)\]>\"'`,;#]+)")
 MARKER = re.compile(r"^> Widerspruch zu memo0://wiki/([^\s:]+)", re.M)
 RUN = asyncio.Lock()  # one run at a time
 TASKS: set = set()
-RUNNING = [False]  # N25: a consolidation run is under way (set before its task starts)
+RUNNING = [False]  # N25: run id of the consolidation run under way (set before its task starts)
 
 
 def day(t: float) -> str:
@@ -280,6 +280,8 @@ async def consolidation_undo(run_id: str) -> dict[str, Any]:
     require("facts:w")
     if not (r := load(CONSOL, {}).get("runs", {}).get(run_id)):
         raise ValueError("unknown run_id - see the run log on todos/memo0-pflege.md")
+    if RUNNING[0] == run_id:
+        raise ValueError("this consolidation run is still running - undo it after it has finished")
     for dup, _ in r["merged"]:
         await _hs_req("PATCH", f"/memories/{dup}", {"state": "valid"})
     save(CONSOL, (d := load(CONSOL, {})) | {"runs": d["runs"] | {run_id: r | {"undone": day(time.time())}}})
@@ -289,36 +291,39 @@ async def consolidation_undo(run_id: str) -> dict[str, Any]:
 def start() -> str:
     if RUNNING[0]:
         raise ValueError("a consolidation run is already running")
-    RUNNING[0], run_id = True, time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+    RUNNING[0] = run_id = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
     TASKS.add(task := asyncio.create_task(consolidate(run_id)))
     task.add_done_callback(TASKS.discard)
     return run_id
 
 
 def scheduled():
-    """Idle loop: consolidate_at (settings page) = run at that minute without asking, once the threshold is reached."""
+    """Idle loop: consolidate_at (UTC, settings page) = run without asking, once the threshold is reached; checked at
+    the first unlocked tick at or after that time (passed while locked: later the same day), once per day."""
     with contextlib.suppress(OSError, RuntimeError):
-        at = load(SETTINGS, {}).get("consolidate_at")
-        if at == time.strftime("%H:%M") and not RUNNING[0] and changes(load(CONSOL, {})) >= CFG.get("consolidate_after", 50):
-            start()
+        at, d, today = load(SETTINGS, {}).get("consolidate_at"), load(CONSOL, {}), day(time.time())
+        if at and time.strftime("%H:%M", time.gmtime()) >= at and d.get("at_day") != today and not RUNNING[0]:
+            save(CONSOL, d | {"at_day": today})
+            if changes(d) >= CFG.get("consolidate_after", 50):
+                start()
 
 
 async def consolidate(run_id: str):
-    """Same _norm_fact text and tags: the oldest fact stays, the others are retired; wiki pages only as proposals."""
+    """Same text apart from whitespace and case, and same tags: the oldest fact stays, the others are retired."""
     try:
         head, n0 = git("rev-parse", "HEAD").strip(), load(CONSOL, {}).get("facts", 0)
         groups = defaultdict(list)
         for f in await valid_facts():
-            if key := _norm_fact(f.get("text") or "", links=True):
+            if key := " ".join(_SUFFIX_RE.sub("", f.get("text") or "").split()).lower():
                 groups[key, tuple(sorted(f.get("tags") or []))].append(f)
         merged = []
-        log_run(run_id, merged)  # before the first PATCH and after each one: a stopped run stays logged and undoable
+        log_run(run_id, merged)  # at the start and each pair before its PATCH: a stopped run stays logged and undoable
         for g in groups.values():
             *dups, keep = g  # valid_facts: newest first by created_at
             for f in dups:
-                await _hs_req("PATCH", f"/memories/{f['id']}", {"state": "invalidated", "reason": f"consolidation {run_id}"})
                 merged.append([f["id"], keep["id"]])
                 log_run(run_id, merged)
+                await _hs_req("PATCH", f"/memories/{f['id']}", {"state": "invalidated", "reason": f"consolidation {run_id}"})
         d = load(CONSOL, {})
         save(CONSOL, d | {"base": head, "since": time.time(), "facts": d.get("facts", 0) - n0, "later_day": None})
         await run()

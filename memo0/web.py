@@ -202,9 +202,9 @@ async def settings(request: Request):
                     + "<p><input type=password id=pkpass placeholder=Passphrase><button id=pkreg>Register passkey"
                     f"</button></p><form method=post action={P}/settings/idle><input name=idle_minutes inputmode=numeric "
                     f'value="{idle_minutes()}"><button>Lock after N minutes (0 = never)</button></form>'
-                    f"<form method=post action={P}/settings/consolidate><input name=consolidate_at placeholder=HH:MM "
+                    f"<form method=post action={P}/settings/consolidate><input name=consolidate_at placeholder='HH:MM (UTC)' "
                     f'value="{html.escape(report.load(SETTINGS, {}).get("consolidate_at", ""))}"><button>Consolidate at '
-                    "(empty = ask when due)</button></form>"
+                    "(UTC; empty = ask when due)</button></form>"
                     f"<form method=post action={P}/lock><button>Lock</button></form>" + PASSKEY_MSG)
 
 
@@ -292,6 +292,8 @@ async def set_consolidate(request: Request):
     if v and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", v):
         return page(f"<p>HH:MM (24 h), empty = ask.</p><p><a href={P}/settings>Back</a></p>", 400)
     report.save(SETTINGS, report.load(SETTINGS, {}) | {"consolidate_at": v})
+    if v and v <= time.strftime("%H:%M", time.gmtime()):  # already passed today: the first run is tomorrow
+        report.save(report.CONSOL, report.load(report.CONSOL, {}) | {"at_day": report.day(time.time())})
     return page(f"<p>Saved: {f'consolidation at {v}' if v else 'ask when due'}.</p><p><a href={P}/settings>Continue</a></p>")
 
 
