@@ -312,20 +312,27 @@ async def consolidate(run_id: str):
             if key := _norm_fact(f.get("text") or "", links=True):
                 groups[key, tuple(sorted(f.get("tags") or []))].append(f)
         merged = []
+        log_run(run_id, merged)  # before the first PATCH and after each one: a stopped run stays logged and undoable
         for g in groups.values():
             *dups, keep = g  # valid_facts: newest first by created_at
             for f in dups:
                 await _hs_req("PATCH", f"/memories/{f['id']}", {"state": "invalidated", "reason": f"consolidation {run_id}"})
                 merged.append([f["id"], keep["id"]])
+                log_run(run_id, merged)
         d = load(CONSOL, {})
-        runs = list(d.get("runs", {}).items())[-9:] + [(run_id, {"merged": merged})]
-        save(CONSOL, d | {"base": head, "since": time.time(), "facts": d.get("facts", 0) - n0, "later_day": None,
-                          "runs": dict(runs)})
+        save(CONSOL, d | {"base": head, "since": time.time(), "facts": d.get("facts", 0) - n0, "later_day": None})
         await run()
     except Exception as e:  # e.g. locked during the run (no content in the log)
         print(f"memo0 consolidation {run_id} stopped: {type(e).__name__}", flush=True)
+        with contextlib.suppress(Exception):  # the run log on the report page also after a stop (fails while locked)
+            await run()
     finally:
         RUNNING[0] = False
+
+
+def log_run(run_id: str, merged: list):
+    d = load(CONSOL, {})
+    save(CONSOL, d | {"runs": dict(list((d.get("runs", {}) | {run_id: {"merged": merged}}).items())[-10:])})
 
 
 def runlog() -> str:

@@ -132,7 +132,8 @@ def fifo_inode():
 
 def log_vault(event: str, cause: str):
     """Lock log (PRD v1.5 3.5): one line per event, never content or secrets."""
-    SEEN.update(state="unlocked" if event == "unlocked" else "locked", fifo=fifo_inode())
+    if event in ("unlocked", "locked"):  # unlock-failed changes nothing: an open vault stays watched
+        SEEN.update(state=event, fifo=fifo_inode())
     print(f"memo0 vault {event} cause={cause} at={time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}", flush=True)
 
 
@@ -482,16 +483,19 @@ async def idle_lock():
     checked = 0.0
     while True:
         await asyncio.sleep(10)
-        if vault_unlocked() and time.time() - checked > 3600:  # weekly report: due check once an hour
-            checked = time.time()
-            report.kick()
-        if vault_unlocked():
-            report.scheduled()
-        if vault_unlocked() and (m := idle_minutes()) and time.time() - LAST_ACTIVITY[0] > m * 60:
-            await vault_cmd("lock", cause="idle")
-        elif cause := await external_change():
-            log_vault("locked", cause)
-            SESSIONS.clear()
+        try:
+            if vault_unlocked() and time.time() - checked > 3600:  # weekly report: due check once an hour
+                checked = time.time()
+                report.kick()
+            if vault_unlocked():
+                report.scheduled()
+            if vault_unlocked() and (m := idle_minutes()) and time.time() - LAST_ACTIVITY[0] > m * 60:
+                await vault_cmd("lock", cause="idle")
+            elif cause := await external_change():
+                log_vault("locked", cause)
+                SESSIONS.clear()
+        except Exception as e:  # one failed tick must not end mcp (no content in the log)
+            print(f"memo0 idle loop: {type(e).__name__}", flush=True)
 
 
 def on_stop(sig, frame):

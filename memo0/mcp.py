@@ -490,11 +490,12 @@ async def fact_history(subject: str) -> list[dict]:
     require("facts:r")
     _check_subject(subject)
     rows = []
-    for u in await _subject_units(subject) + await _subject_units(subject, "invalidated"):
+    units = await _subject_units(subject) + await _subject_units(subject, "invalidated")
+    for u in sorted(units, key=lambda u: u.get("date") or "", reverse=True):
         row = {"id": u["id"], "text": u.get("text"), "state": u.get("state"), "date": (u.get("date") or "")[:10],
                "checked_as_of": (u.get("mentioned_at") or "")[:10], "reason": u.get("invalidation_reason")}
         rows.append({k: v for k, v in row.items() if v})
-    return sorted(rows, key=lambda r: (r["state"] == "valid", r.get("checked_as_of", "")), reverse=True)
+    return rows
 
 
 async def _hs_req(method: str, path: str, body: dict | None = None, timeout: float = 120.0):
