@@ -18,5 +18,5 @@ def test_a42_marker_rule(unlocked):
                 b: f"> Widerspruch zu memo0://wiki/{a}: Intervall 24 statt 12 Monate.\n# Heizung B\n"})
     inst.call("memo0_report")
     lines = page(inst, "todos/memo0-pflege.md")["content"].lower().splitlines()
-    for p in (a, b):
-        assert any(p in ln and re.search("widerspruch|marker|contradiction", ln) for ln in lines), (p, lines)
+    for p, q in ((a, b), (b, a)):  # the marker item itself, not a candidate-pair line
+        assert any(p in ln and f"widerspruch zu {q}" in ln for ln in lines), (p, lines)
