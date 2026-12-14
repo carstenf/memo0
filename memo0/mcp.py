@@ -640,7 +640,7 @@ async def docs_ingest_inbox(filename: str, title: str, type: str, valid_from: st
     File only genuine documents addressed to the owner from a recognisable issuer, or on the owner's request an own
     finished report as type report (not in the exchange folder: copy the PDF there if you can reach it, otherwise the
     owner uses the upload page); link it from its topic page. Before filing check for an older
-    version: docs_list(title_contains=...). Title: what it is, issuer, year ("Hausratversicherung Allianz 2026");
+    version: docs_list(title_contains=...). Title: what it is, issuer, year ("Home insurance Example Co 2026");
     dates YYYY-MM-DD. replaces=<doc_id> only after the owner confirmed that the new document supersedes the old one.
     For an important document retain a pointer fact
     "<summary> - see memo0://doc/<doc_id>".

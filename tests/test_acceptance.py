@@ -227,7 +227,7 @@ def test_a03b_todo_tools(unlocked):
 # --- A4-A9: documents ----------------------------------------------------------------------------
 
 def test_a04_upload_text_pdf(unlocked):
-    inst, title, word = unlocked, mark(uid("Hausrat-A4-")), uid("ankerwort")
+    inst, title, word = unlocked, mark(uid("Policy-A4-")), uid("ankerwort")
     pdf = text_pdf(["Seite eins der Police.", "Seite zwei.", f"Seite drei enthaelt {word}."])
     res = upload_ok(inst, pdf, title=title, type="policy", valid_from="2026-01-01", valid_to="2027-01-01")
     assert res["doc_id"] and res["pages"] == 3
@@ -681,7 +681,7 @@ def test_a26_path_rule(unlocked):
     assert inst.wiki_commits() == n
     for p in ("forward-eps-genauigkeit-2017-2026", "vrp-stufenmodell", "studien/faktor-screen-s3-2026-11-11", "berichte/x-v2-2026-11-30"):
         assert inst.call("wiki_write", path=f"trading/{p}.md", content="text\n")["ok"] is True, p
-    for p in ("immobilien/toskana-hausuebergabe", "hardware/rtx-4090-12gb"):  # whole tokens only (decision 2026-11-30 22:22)
+    for p in ("immobilien/beispiel-hausuebergabe", "hardware/rtx-4090-12gb"):  # whole tokens only (decision 2026-11-30 22:22)
         assert inst.call("wiki_write", path=f"{p}.md", content="text\n", confirm_new_folder=True)["ok"] is True, p
     assert inst.call("wiki_write", path=old, content="neu\n", expected_version=page(inst, old)["version"])["ok"] is True
 
