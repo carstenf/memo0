@@ -75,8 +75,27 @@ Unknown scopes are refused. There is no list or revoke command: tokens are store
 one, see `docs/host-steps.md` step 5) with `Authorization: Bearer <token>`,
 `Accept: application/json, text/event-stream`, JSON-RPC; stateless (no session id). Agents normally use `node bridge/memo0-bridge.mjs <mcp url>` as a stdio MCP
 server; the token is injected by the HTTP proxy (OneCLI), so the agent never sees it.
-Locked: every request gets HTTP 503 `{"error": "locked", "unlock_url": "<public_url>"}` (also before auth). Through
-the bridge the call fails with `memo0: HTTP 503: locked, unlock at <public_url>`.
+26 tools: wiki `wiki_list wiki_read wiki_search wiki_write wiki_delete wiki_confirm`; todos `todo_list todo_add
+todo_done`; facts `fact_retain fact_recall fact_edit fact_forget fact_history fact_confirm`; documents `docs_list
+docs_search docs_read docs_page_image docs_set_meta docs_ingest_inbox docs_remove`; maintenance (v1.5) `memo0_report
+contradiction_judged consolidation_answer consolidation_undo`.
+Maintenance (v1.5): weekly report on `todos/memo0-pflege.md` (also `memo0_report`). After `consolidate_after` changes
+(memo0.toml, default 50: fact changes through the tools + wiki commits not made by memo0) every `tools/call` reply
+starts with the text `memo0: consolidation due (...)` (also key `notice` of its structuredContent) until the owner
+answers via `consolidation_answer` (`later`/`no`: again after 10 more changes or the next day). `yes` (or the time set
+as "Consolidate at" on the settings page, HH:MM UTC, then without asking, once a day; locked at that time: at the
+first unlock the same day) runs in the background: facts with equal text apart from spacing/case are reduced to the
+oldest id (reason `consolidation <run id>`, undo `consolidation_undo`, refused while that run is still running), wiki
+pages are only proposed; the run log is a section of `todos/memo0-pflege.md`. State in the vault:
+`config/consolidation.json`.
+Locked (v1.5): every JSON-RPC POST gets HTTP 200 before auth (the Claude connector drops the body of a non-2xx
+reply): `initialize` with instructions `memo0 is locked - unlock here: <public_url>`, `tools/list` the real list,
+`tools/call` `isError` with that text and `structuredContent` `{"error": "locked", "unlock_url": "<public_url>"}`,
+other requests JSON-RPC error -32000 (invalid JSON -32700), notifications 202. Other HTTP methods keep the v1.4
+HTTP 503 `{"error": "locked", ...}`. Through the bridge the agent gets the isError text.
+Lock log: the `mcp` service prints one line per event, `memo0 vault <unlocked|locked|unlock-failed>
+cause=<setup|passphrase|passkey|manual|idle|vault-stop|dead-mount|mcp-stop> at=<UTC time>` (no content or secrets;
+`docker compose ... logs mcp`); `mcp-stop` gives the state mcp leaves (a restart does not lock).
 
 ## Teardown
 

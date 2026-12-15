@@ -26,8 +26,8 @@ import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
-from conftest import (REPO, START, Stack, b64d, instance_config, llm_key, scanned_page_pdf, vault_root,
-                      text_pdf, toml_line, uid, write_toml)
+from conftest import (REPO, START, Stack, b64d, instance_config, llm_key, scanned_page_pdf,
+                      vault_root, text_pdf, toml_line, uid)
 
 MARKERS: list[str] = [k for k in [llm_key()] if k]  # titles, queries, secrets: never in a log or on disk in plaintext
 
@@ -56,7 +56,10 @@ def doc(inst, doc_id: str) -> dict | None:
 
 
 def find_leaks(stacks, needles: list[str]) -> list[str]:
-    """Places (compose logs, host journal, host /tmp, container /tmp) that contain a needle."""
+    """Places (compose logs, host journal, host /tmp, container /tmp) that contain a needle.
+
+    As builder the journal shows only builder's own units; A10 runs once more as carsten at acceptance (r0b).
+    """
     pattern = "\n".join(needles)
     found = []
     texts = {f"logs {s.name}": s.logs() for s in stacks}
@@ -64,24 +67,36 @@ def find_leaks(stacks, needles: list[str]) -> list[str]:
                                       capture_output=True, text=True).stdout
     for where, text in texts.items():
         found += [f"{n[:4]}.. in {where}" for n in needles if n in text]
-    tmp = subprocess.run(["grep", "-rlFs", "-f", "/dev/stdin", "/tmp"], input=pattern,
+    # skip the test runner's own Claude Code dir: its scratchpads hold copies of this file (fixed words like Zaunkönig)
+    tmp = subprocess.run(["grep", "-rlFs", f"--exclude-dir=claude-{os.getuid()}", "-f", "/dev/stdin", "/tmp"], input=pattern,
                          capture_output=True, text=True).stdout.split()
     found += [f"host {f}" for f in tmp]
     for s in stacks:
         for svc in ("vault", "pg", "hindsight", "mcp"):
-            out = s.sh(svc, "grep -rlFs -f /dev/stdin /tmp", input=pattern).split()
+            if svc == "vault":  # no exec into vault: the wrapper runs the same grep there as a fixed verb
+                out = s.w("vault-tmp-grep", input=pattern, check=False).stdout.split()
+            else:
+                out = s.sh(svc, "grep -rlFs -f /dev/stdin /tmp", input=pattern).split()
             found += [f"{s.name}/{svc} {f}" for f in out]
     return found
 
 
-def in_data_dir(path: Path, script: str, input=None) -> str:
-    """Run a shell script on the instance data dir (root-owned files) in a throwaway container."""
-    return subprocess.run(["docker", "run", "--rm", "-i", "-v", f"{path}:/d:ro", "alpine:3.20", "sh", "-c", script],
-                          input=input, capture_output=True, text=True, timeout=300).stdout
+def in_data_dir(inst, script: str, input=None) -> str:
+    """Run a shell script on the instance data dir (root-owned files, read-only at /d) in a throwaway container."""
+    return inst.w("data-sh", script, input=input, check=False).stdout
+
+
+def assert_locked(inst, r: httpx.Response):
+    """Locked tools/call reply (PRD v1.5 3.5): HTTP 200 JSON-RPC, isError, locked text and structuredContent with the URL."""
+    url = inst.cfg["public_url"]
+    assert r.status_code == 200 and r.headers["content-type"].startswith("application/json"), (r.status_code, r.text)
+    res = r.json()["result"]
+    assert res["isError"] is True and res["content"][0]["text"] == f"memo0 is locked - unlock here: {url}", res
+    assert res["structuredContent"] == {"error": "locked", "unlock_url": url}, res
 
 
 def vault_password(inst) -> bytes:
-    keys = json.loads(in_data_dir(inst.cfg["data_dir"], "cat /d/keys.json"))
+    keys = json.loads(in_data_dir(inst, "cat /d/keys.json"))
     w = next(w for w in keys["wraps"] if w["kind"] == "passphrase")
     kek = Scrypt(salt=b64d(w["salt"]), length=32, n=w["n"], r=w["r"], p=w["p"]).derive(inst.passphrase.encode())
     return AESGCM(kek).decrypt(b64d(w["nonce"]), b64d(w["ct"]), None)
@@ -111,8 +126,9 @@ def test_observations_follow_their_facts(unlocked):
     inst = unlocked
     hits = lambda x, **kw: inst.call("fact_recall", query=mark(f"{x} runbook"), **kw)["results"]  # noqa: E731
     code = "import httpx,json,sys;from memo0.config import FACT_BANK as B;print(json.dumps(httpx.post(B+'/memories/recall'," \
-           "json={'query':sys.argv[1]},timeout=120).json()['results']))"  # Hindsight's own view of the observations
-    obs = lambda x: [h for h in json.loads(inst.compose("exec", "-T", "mcp", "python", "-c", code, f"{x} runbook").stdout)  # noqa: E731
+           "json={'query':sys.stdin.read()},timeout=120).json()['results']))"  # Hindsight's own view of the observations
+    # query on stdin, not argv: sudo logs the wrapper's argv to the journal, which A10 checks for markers
+    obs = lambda x: [h for h in json.loads(inst.w("exec", "mcp", "python", "-c", code, input=f"{x} runbook").stdout)  # noqa: E731
                      if h["type"] == "observation" and x in h["text"]]
     shown = lambda x, link: any(f"{x}/{link}" in h["text"] for h in obs(x))  # noqa: E731
 
@@ -139,7 +155,7 @@ def test_observation_edge_cases(unlocked):
     f = {"id": "f", "type": "world", "text": "The X runbook is described in memo0://wiki/x/new.md."}
     o = {"id": "o", "type": "observation", "text": "The X runbook is described in memo0://wiki/x/old.md."}
     f2, o2 = (dict(d, text=f"The X runbook is in the wiki. [Links: memo0://wiki/x/{p}.md]") for d, p in ((f, "new"), (o, "old")))
-    out = unlocked.compose("exec", "-T", "mcp", "python", "-c", """if 1:
+    out = unlocked.w("exec", "mcp", "python", "-c", """if 1:
         import asyncio, json, sys, memo0.mcp as m
         f, o, f2, o2 = json.loads(sys.argv[1])
         print(json.dumps([m._dedupe_facts(p) for p in ([o, f], [f, o], [o2, f2], [f2, o2])]))
@@ -190,9 +206,8 @@ def test_a03_otter_view_todos_offen(unlocked):
         assert inst.web.get("/wiki/-/housekeeping/security-check", auth=inst.auth(), headers=forged).status_code == 403, sep
     r = inst.web.get("/wiki/todos/offen")
     assert r.status_code == 401 and inst.cfg["public_url"] in r.text
-    cid = inst.compose("ps", "-q", "otter").stdout.strip()
-    assert cid and subprocess.run(["docker", "port", cid], capture_output=True, text=True).stdout.strip() == ""
-    assert not json.loads(inst.compose("config", "--format", "json").stdout)["services"]["otter"].get("ports")
+    assert inst.w("ps", "-q", "otter").stdout.strip() and inst.w("port", "otter").stdout.strip() == ""
+    assert not json.loads(inst.w("config").stdout)["services"]["otter"].get("ports")
     inst.lock()
     r = inst.web.get("/wiki/todos/offen", auth=inst.auth())
     assert r.status_code == 503 and inst.cfg["public_url"] in r.text
@@ -240,14 +255,13 @@ def test_a04_upload_text_pdf(unlocked):
 def test_a04b_ingest_from_exchange_folder(unlocked):
     inst, title, word = unlocked, mark(uid("Kfz-A4b-")), uid("tauschwort")
     name = f"{uid('a4b-')}.pdf"
-    src = inst.cfg["inbox_dir"] / name
-    src.write_bytes(text_pdf(["Erste Seite.", f"Zweite Seite mit {word}.", "Dritte Seite."]))
+    inst.w("inbox-put", name, input=text_pdf(["Erste Seite.", f"Zweite Seite mit {word}.", "Dritte Seite."]))
     res = inst.call("docs_ingest_inbox", filename=name, title=title, type="contract",
                     valid_from="2026-02-01", valid_to="2028-02-01", note="a4b")
     assert res["doc_id"] and res["pages"] == 3
     assert doc(inst, res["doc_id"])["title"] == title
     assert any(h["doc_id"] == res["doc_id"] and h["page"] == 2 for h in search(inst, word))
-    assert not src.exists()
+    assert name not in inst.w("inbox-ls").stdout.split()
     assert find_leaks([inst], [title]) == []
 
 
@@ -323,9 +337,9 @@ def test_a10_locked_on_disk_only_ciphertext(unlocked):
     inst.lock()
     data = inst.cfg["data_dir"]
     assert str(data) not in Path("/proc/self/mountinfo").read_text()
-    names = {Path(p).name for p in in_data_dir(data, "find /d").split()}
+    names = {Path(p).name for p in in_data_dir(inst, "find /d").split()}
     assert not names & {"wiki", "todos", "offen.md", "docs", ".git", "pg_wal", "originals"}
-    assert in_data_dir(data, "grep -rlF -f /dev/stdin /d", input="\n".join(MARKERS + secrets_)).strip() == ""
+    assert in_data_dir(inst, "grep -rlF -f /dev/stdin /d", input="\n".join(MARKERS + secrets_)).strip() == ""
     assert find_leaks([inst], MARKERS + secrets_) == []
 
 
@@ -335,7 +349,7 @@ def test_a11_unlock_passphrase(inst):
     wrong = mark(uid("wrong-passphrase-"))
     r = inst.unlock(wrong)
     assert r.status_code == 403 and inst.status()["state"] == "locked"
-    assert inst.rpc("wiki_list").status_code == 503
+    assert_locked(inst, inst.rpc("wiki_list"))
     assert inst.unlock().status_code == 200
     inst.wait_ready()
     assert "results" in inst.call("fact_recall", query=mark(uid("ready check ")))
@@ -352,9 +366,7 @@ def test_a12_passkey_prf_unlock():
 def test_a13_idle_lock(unlocked):
     inst = unlocked
     time.sleep(inst.cfg["idle_minutes"] * 60 + 60)  # no request of any kind in between
-    r = inst.rpc("wiki_list")
-    assert r.status_code == 503
-    assert r.json() == {"error": "locked", "unlock_url": inst.cfg["public_url"]}
+    assert_locked(inst, inst.rpc("wiki_list"))
     assert inst.status()["state"] == "locked"
     assert inst.unlock().status_code == 200
     inst.wait_ready()
@@ -412,7 +424,7 @@ def test_a15_two_instances(unlocked, inst2):
     assert inst2.call("wiki_read", path=path)["exists"] is False
     assert inst2.rpc("wiki_list", token=inst.token).status_code == 401
     inst2.lock()
-    assert inst2.rpc("wiki_list").status_code == 503
+    assert_locked(inst2, inst2.rpc("wiki_list"))
     assert path in inst.call("wiki_list", prefix="tests/")
     assert inst2.unlock().status_code == 200
 
@@ -467,7 +479,7 @@ def test_a16_migration(unlocked):
     n_docs = len(inst.call("docs_list"))
 
     def migrate(*flags):
-        out = inst.compose("run", "--rm", "-T", "-v", f"{src}:/src:ro", "mcp", "memo0-migrate", "/src", *flags)
+        out = inst.w("migrate", str(src), *flags)  # the wrapper stages src read-only and mounts it at /src
         return json.loads(out.stdout.strip().splitlines()[-1])
 
     assert migrate("--dry-run") == expected
@@ -565,8 +577,8 @@ def shown_idle(inst) -> str:
 def restart_mcp(inst, **cfg):
     """New memo0.toml values (None removes a key), then restart the mcp service (the vault stays unlocked)."""
     inst.cfg.update(cfg)
-    write_toml(inst.cfg_path, {k: v for k, v in inst.cfg.items() if v is not None})
-    inst.compose("restart", "mcp")
+    inst.set_config()
+    inst.w("restart", "mcp")
     inst.wait(lambda: inst.web.get("/status").status_code == 200, 60)
 
 
@@ -589,7 +601,7 @@ def test_a22_idle_lock_settings_page(unlocked):
             req()
             time.sleep(20)
         assert inst.status()["state"] == state
-    assert inst.rpc("wiki_list").status_code == 503
+    assert_locked(inst, inst.rpc("wiki_list"))
     assert inst.unlock().status_code == 200
     assert set_idle(inst, "").status_code == 200  # never again: wait_ready polls only /status (review A 2026-11-30)
     inst.wait_ready()
@@ -754,12 +766,12 @@ def test_a31_error_replies_name_the_way_out(unlocked):
     inst = unlocked
     msg = tool_error(inst, "docs_ingest_inbox", filename=uid("a31-") + ".pdf", title=mark(uid("A31-")), type="notice")
     assert "exact filename" in msg or "upload page" in msg, msg
-    inst.compose("stop", "hindsight")
+    inst.w("stop", "hindsight")
     try:
         msg = tool_error(inst, "fact_recall", query=mark(uid("a31 ")))
         assert "unavailable" in msg and "answer from wiki/docs" in msg and "say so" in msg and "/settings" in msg, msg
     finally:
-        inst.compose("start", "hindsight")
+        inst.w("start", "hindsight")
         inst.wait_ready()
 
 
@@ -887,18 +899,16 @@ def test_hindsight_new_key_and_lock_leave_no_old_api(unlocked):
         time.sleep(20)
     pids = inst.sh("hindsight", API).split()
     assert len(pids) == 1 and int(inst.sh("hindsight", f"ps -o etimes= -p {pids[0]}")) < time.time() - t0 + 5
-    env = inst.compose("exec", "-T", "-u", "hindsight", "hindsight", "sh", "-c",  # root here may not read another uid's environ
+    env = inst.w("exec", "-u", "hindsight", "hindsight", "sh", "-c",  # root here may not read another uid's environ
                        f"tr '\\0' '\\n' </proc/{pids[0]}/environ | sed -n 's/^HINDSIGHT_API_LLM_API_KEY=//p' | tr -d '\\n' | sha256sum").stdout
     assert env == inst.sh("hindsight", "tr -d '\\n' </data/plain/config/llm_key | sha256sum")  # new key in use (hashes only)
-    assert "cannot bind" not in inst.compose("logs", "--no-color", "--since", since, "hindsight").stdout
+    assert "cannot bind" not in inst.w("logs", "--since", since, "hindsight").stdout
     inst.lock()
     inst.wait(lambda: inst.sh("hindsight", API).strip() == "", 60)
 
 
 def restart_count(inst, service: str) -> int:
-    cid = inst.compose("ps", "-q", service).stdout.strip()
-    return int(subprocess.run(["docker", "inspect", "-f", "{{.RestartCount}}", cid],
-                              capture_output=True, text=True).stdout)
+    return int(inst.w("restart-count", service).stdout)
 
 
 @pytest.mark.parametrize("service,tool,args", [("hindsight", "fact_recall", {"query": "restart check"}),
@@ -921,19 +931,20 @@ def test_a18_fresh_host_copy():
     clone = root / "memo0"
     example = (clone / "config.example.toml").read_text()
     cfg = tomllib.loads(example)
-    cfg.update(instance_config("test3", 13130, vault_root()))
+    cfg.update(instance_config("test3", 13112))
     cfg["public_url"] += "/a18-web"  # served under a path prefix that the proxy (Caddy) strips
-    cfg["inbox_dir"].mkdir(parents=True, exist_ok=True)
     lines = []  # memo0.toml = config.example.toml with new values, its trailing comments kept
     for ln in example.splitlines():
         m = re.fullmatch(r"(\w+) *= *(.*?)( +#.*)?", ln)
         lines.append(toml_line(m[1], cfg[m[1]]) + (m[3] or "") if m else ln)
     (clone / "memo0.toml").write_text("\n".join(lines) + "\n")
-    st = Stack("test3", cfg, clone / "memo0.toml", workdir=clone)
+    st = Stack("test3", cfg, clone / "memo0.toml")  # the wrapper builds test3 from this clone (fixed path)
     st.web = httpx.Client(base_url=f"http://127.0.0.1:{cfg['web_port']}", timeout=120)  # as behind Caddy
-    st.down()
+    st.wipe()
     try:
-        st.up()
+        st.w("config-set", input=(clone / "memo0.toml").read_text())  # keeps the example's comments
+        st.w("up")
+        st.wait(lambda: st.web.get("/status").status_code == 200, 120)
         assert 'name="new_passphrase"' in st.web.get("/").text
         st.setup()
         st.token = st.new_token("a18")
@@ -949,8 +960,9 @@ def test_a18_fresh_host_copy():
             href = urljoin(cfg["public_url"] + "/wiki/-/index", re.search(rf'<a href="([^"]*)">(?:(?!</a>).)*?{title}', r.text, re.S)[1])
             assert href.startswith(cfg["public_url"] + "/"), (title, href)
             assert st.web.get(href.removeprefix(cfg["public_url"]), auth=st.auth()).status_code == 200, (title, href)
-        conf = json.loads(st.compose("config", "--format", "json").stdout)
-        allowed = (str(clone), str(cfg["data_dir"]), str(cfg["inbox_dir"]))
+        conf = json.loads(st.w("config").stdout)
+        # the wrapper builds from its staged copy of the clone and binds its own copy of memo0.toml (r0b)
+        allowed = (str(st.dir / "src"), str(st.dir / "memo0.toml"), str(cfg["data_dir"]), str(cfg["inbox_dir"]))
         for name, svc in conf["services"].items():
             for v in svc.get("volumes", []):
                 if v["type"] == "bind":

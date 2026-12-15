@@ -12,6 +12,7 @@ import os
 import re
 from pathlib import Path
 import secrets
+import signal
 import subprocess
 import tempfile
 import time
@@ -26,7 +27,7 @@ from starlette.background import BackgroundTask
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from starlette.routing import Route
 
-from . import docs, keys, todos  # noqa: F401 (todos registers the todo tools)
+from . import docs, keys, report, todos  # noqa: F401 (todos, report register their tools)
 from .config import CFG, HINDSIGHT_URL, KEYS, LLM_KEY, PLAIN, SETTINGS, TOKENS, WIKI
 from .mcp import LAST_ACTIVITY, auth_wrapper, ensure_sample, index_all, lock_file, mcp, vault_unlocked, write_file
 
@@ -114,19 +115,67 @@ def ensure_layout():
     try:  # best effort: e.g. a stale .git/index.lock must not block start or unlock; the next wiki_write regenerates it
         ensure_sample()
         index_all()
+        report.init_counter()
     except Exception as e:
         print(f"index regeneration skipped: {type(e).__name__}", flush=True)
 
 
-async def vault_cmd(cmd: str, pw: str = "") -> str:
+SEEN = {"state": None, "fifo": None}  # vault state as last logged or found at start, controller FIFO inode then
+
+
+def fifo_inode():
+    try:
+        return os.stat(keys.CTL / "cmd").st_ino
+    except OSError:
+        return None
+
+
+def log_vault(event: str, cause: str):
+    """Lock log (PRD v1.5 3.5): one line per event, never content or secrets."""
+    if event in ("unlocked", "locked"):  # unlock-failed changes nothing: an open vault stays watched
+        SEEN.update(state=event, fifo=fifo_inode())
+    print(f"memo0 vault {event} cause={cause} at={time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}", flush=True)
+
+
+async def vault_cmd(cmd: str, pw: str = "", cause: str = "") -> str:
     async with VAULT_LOCK:
         r = await anyio.to_thread.run_sync(keys.command, cmd, pw)
         if r == "unlocked":
             await anyio.to_thread.run_sync(ensure_layout)
             LAST_ACTIVITY[0] = time.time()
+            report.kick()  # catch-up at unlock when the last report is a week old
         if r == "locked":
             SESSIONS.clear()
+        if cmd in ("init", "unlock"):
+            log_vault("unlocked" if r == "unlocked" else "unlock-failed", cause)
+        elif r in ("locked", "wiped"):
+            log_vault("locked", cause)
         return r
+
+
+def fifo_reader() -> bool:
+    """Is the vault controller listening? Opening without writing gives it EOF; its reply "unknown" is removed."""
+    try:
+        os.close(os.open(keys.CTL / "cmd", os.O_WRONLY | os.O_NONBLOCK))
+    except OSError:  # ENXIO: no reader
+        return False
+    time.sleep(0.5)
+    (keys.CTL / "reply").unlink(missing_ok=True)
+    return True
+
+
+async def external_change() -> str | None:
+    """Cause of a lock mcp did not send: the vault container stopped or restarted (FIFO without reader, or a new FIFO:
+    vault.sh recreates it at start) or its loop reset a dead mount (same FIFO, reader present)."""
+    lost = lambda: SEEN["state"] == "unlocked" and keys.state() == "locked" and not VAULT_LOCK.locked()  # noqa: E731
+    if not lost():
+        return None
+    await asyncio.sleep(3)  # a stopping vault container has exited by then
+    if not lost():
+        return None
+    async with VAULT_LOCK:
+        reader = await anyio.to_thread.run_sync(fifo_reader)
+    return "dead-mount" if reader and fifo_inode() == SEEN["fifo"] else "vault-stop"
 
 
 async def home(request: Request):
@@ -153,6 +202,9 @@ async def settings(request: Request):
                     + "<p><input type=password id=pkpass placeholder=Passphrase><button id=pkreg>Register passkey"
                     f"</button></p><form method=post action={P}/settings/idle><input name=idle_minutes inputmode=numeric "
                     f'value="{idle_minutes()}"><button>Lock after N minutes (0 = never)</button></form>'
+                    f"<form method=post action={P}/settings/consolidate><input name=consolidate_at placeholder='HH:MM (UTC)' "
+                    f'value="{html.escape(report.load(SETTINGS, {}).get("consolidate_at", ""))}"><button>Consolidate at '
+                    "(UTC; empty = ask when due)</button></form>"
                     f"<form method=post action={P}/lock><button>Lock</button></form>" + PASSKEY_MSG)
 
 
@@ -163,7 +215,7 @@ async def setup(request: Request):
     f = await request.form()
     pw, wraps = await anyio.to_thread.run_sync(keys.create, f.get("new_passphrase", ""))
     try:
-        r = await vault_cmd("init", pw)
+        r = await vault_cmd("init", pw, "setup")
         if r == "exists":
             return page("<p>The data dir holds a vault but no keys.json: restore keys.json from a backup "
                         "(or delete the vault's cipher dir to start empty).</p>", 409)
@@ -174,7 +226,7 @@ async def setup(request: Request):
         await anyio.to_thread.run_sync(keys.save, wraps)
     except Exception as e:
         print(f"setup failed: {type(e).__name__}: {e}", flush=True)
-        await vault_cmd("wipe")
+        await vault_cmd("wipe", cause="setup")
         return page("<p>Setup failed; nothing was kept. Try again.</p>", 500)
     return with_session(unlocked_page())
 
@@ -183,8 +235,9 @@ async def unlock(request: Request):
     phrase = (await request.form()).get("passphrase", "")
     pw = await anyio.to_thread.run_sync(keys.unwrap, phrase) if KEYS.exists() else None
     if pw is None:
+        log_vault("unlock-failed", "passphrase")
         return page("<p>Wrong passphrase.</p>" + form("/unlock", "passphrase", "Unlock"), 403)
-    if not vault_unlocked() and await vault_cmd("unlock", pw) != "unlocked":
+    if not vault_unlocked() and await vault_cmd("unlock", pw, "passphrase") != "unlocked":
         return page("<p>Unlock failed.</p>", 500)
     return with_session(unlocked_page())
 
@@ -207,8 +260,9 @@ async def passkey_unlock(request: Request):
     b = await request.json()
     pw = await anyio.to_thread.run_sync(keys.unwrap_passkey, b.get("cred", ""), base64.b64decode(b.get("prf", "")))
     if pw is None:
+        log_vault("unlock-failed", "passkey")
         return JSONResponse({"error": "passkey not accepted"}, 403)
-    if not vault_unlocked() and await vault_cmd("unlock", pw) != "unlocked":
+    if not vault_unlocked() and await vault_cmd("unlock", pw, "passkey") != "unlocked":
         return JSONResponse({"error": "unlock failed"}, 500)
     return with_session(JSONResponse({"ok": True}))
 
@@ -216,7 +270,7 @@ async def passkey_unlock(request: Request):
 async def lock(request: Request):
     if r := refuse(request):
         return r
-    await vault_cmd("lock")
+    await vault_cmd("lock", cause="manual")
     return page("<p>Locked.</p>")
 
 
@@ -226,8 +280,21 @@ async def set_idle(request: Request):
     v = str((await request.form()).get("idle_minutes", "")).strip() or "0"
     if not v.isdecimal():
         return page(f"<p>Whole minutes, 0 = never.</p><p><a href={P}/settings>Back</a></p>", 400)
-    write_file(SETTINGS, json.dumps({"idle_minutes": (n := int(v))}).encode())
+    report.save(SETTINGS, report.load(SETTINGS, {}) | {"idle_minutes": (n := int(v))})
     return page(f"<p>Saved: {f'lock after {n} min' if n else 'never'}.</p><p><a href={P}/settings>Continue</a></p>")
+
+
+async def set_consolidate(request: Request):
+    """N25: fixed time for the consolidation run instead of asking (empty = ask)."""
+    if r := refuse(request):
+        return r
+    v = str((await request.form()).get("consolidate_at", "")).strip()
+    if v and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", v):
+        return page(f"<p>HH:MM UTC (24 h), empty = ask.</p><p><a href={P}/settings>Back</a></p>", 400)
+    report.save(SETTINGS, report.load(SETTINGS, {}) | {"consolidate_at": v})
+    if v and v <= time.strftime("%H:%M", time.gmtime()):  # already passed today: the first run is tomorrow
+        report.save(report.CONSOL, report.load(report.CONSOL, {}) | {"at_day": report.day(time.time())})
+    return page(f"<p>Saved: {f'consolidation at {v} UTC' if v else 'ask when due'}.</p><p><a href={P}/settings>Continue</a></p>")
 
 
 async def llm_key(request: Request):
@@ -402,6 +469,7 @@ def track(app):
 
 web = Starlette(routes=[
     Route("/", home), Route("/settings", settings), Route("/settings/idle", set_idle, methods=["POST"]),
+    Route("/settings/consolidate", set_consolidate, methods=["POST"]),
     Route("/setup", setup, methods=["POST"]), Route("/unlock", unlock, methods=["POST"]),
     Route("/lock", lock, methods=["POST"]), Route("/status", status),
     Route("/wiki/{path:path}", wiki, methods=["GET", "POST"]), Route("/docs", documents),
@@ -414,13 +482,35 @@ web = Starlette(routes=[
 
 
 async def idle_lock():
+    checked = 0.0
     while True:
         await asyncio.sleep(10)
-        if vault_unlocked() and (m := idle_minutes()) and time.time() - LAST_ACTIVITY[0] > m * 60:
-            await vault_cmd("lock")
+        try:
+            if vault_unlocked() and time.time() - checked > 3600:  # weekly report: due check once an hour
+                checked = time.time()
+                report.kick()
+            if vault_unlocked():
+                report.scheduled()
+            if vault_unlocked() and (m := idle_minutes()) and time.time() - LAST_ACTIVITY[0] > m * 60:
+                await vault_cmd("lock", cause="idle")
+            elif cause := await external_change():
+                log_vault("locked", cause)
+                SESSIONS.clear()
+        except Exception as e:  # one failed tick must not end mcp (no content in the log)
+            print(f"memo0 idle loop: {type(e).__name__}", flush=True)
+
+
+def on_stop(sig, frame):
+    """SIGTERM/SIGINT (uvicorn re-raises it after its shutdown): log the vault state mcp leaves, then stop as before."""
+    log_vault("unlocked" if vault_unlocked() else "locked", "mcp-stop")
+    signal.signal(sig, signal.SIG_DFL)
+    signal.raise_signal(sig)
 
 
 async def serve():
+    SEEN.update(state="unlocked" if vault_unlocked() else "locked", fifo=fifo_inode())  # start: no line
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, on_stop)
     if vault_unlocked():
         await anyio.to_thread.run_sync(ensure_layout)
     servers = [uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=port, log_level="warning", access_log=False,
